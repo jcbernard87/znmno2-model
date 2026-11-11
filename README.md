@@ -11,7 +11,7 @@ Three implementations share one input file: the Python package (`python/znmno2_m
 ## Quick start
 
 ```sh
-pip install "bandsolver @ git+https://github.com/jcbernard87/bandsolver@v0.1.2"
+pip install "bandsolver @ git+https://github.com/jcbernard87/bandsolver@v0.1.3"
 pip install -e ".[notebooks]"
 python -m znmno2_model input/default.nml      # writes znmno2_out.txt
 ```
@@ -27,7 +27,7 @@ capacity, volts = r.column("mAhg"), r.column("V")
 ### Fortran and C++ programs
 
 ```sh
-cmake -S . -B build          # fetches bandsolver v0.1.2; or -DFETCHCONTENT_SOURCE_DIR_BANDSOLVER=/path/to/bandsolver
+cmake -S . -B build          # fetches bandsolver v0.1.3; or -DFETCHCONTENT_SOURCE_DIR_BANDSOLVER=/path/to/bandsolver
 cmake --build build
 build/fortran/znmno2_f input/default.nml
 build/cpp/znmno2_cpp input/default.nml

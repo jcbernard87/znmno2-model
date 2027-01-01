@@ -10,6 +10,8 @@ agree with the Python faithful port over its first 1,100 steps.
 """
 import csv
 import dataclasses
+import hashlib
+import importlib.util
 import os
 import platform
 import re
@@ -222,6 +224,22 @@ def test_faithful_fortran_equals_cpp(line, tmp_path):
     assert _faithful("fortran", line, values, tmp_path) == _faithful("cpp", line, values, tmp_path)
 
 
+# SHA-256 of the whole output of each line with the inputs above, on Linux x86-64 (GCC 14, as in CI; other
+# platforms round exp and log differently). Before recording a new value, run the tests with ZNMNO2_ORACLE: they compare
+# the programs with the original programs' outputs.
+FAITHFUL_SHA256 = {"charge": "", "phcell": ""}
+
+
+@pytest.mark.skipif(platform.system() != "Linux" or platform.machine() != "x86_64", reason="recorded on Linux x86-64")
+@pytest.mark.parametrize("line", ["charge", "phcell"])
+@pytest.mark.parametrize("lang", ["fortran", "cpp"])
+def test_faithful_output_is_unchanged(lang, line, tmp_path):
+    """The public check of the byte-for-byte ports: a change of any output byte fails here."""
+    rows = _faithful(lang, line, CHARGE if line == "charge" else PHCELL, tmp_path)
+    digest = hashlib.sha256("\n".join(rows).encode()).hexdigest()
+    assert digest == FAITHFUL_SHA256[line], f"{line} {lang}: {digest}, {len(rows)} lines, the last: {rows[-1]}"
+
+
 @pytest.mark.parametrize("line", ["charge", "phcell"])
 @pytest.mark.parametrize("lang", ["fortran", "cpp"])
 def test_faithful_agrees_with_python(lang, line, tmp_path):
@@ -258,6 +276,15 @@ def test_faithful_reproduces_the_original_programs(lang, line, tmp_path):
                 for c, v in row.items() if c.startswith("_")}
         rows = _faithful(lang, line, vals, tmp_path)
         assert rows == ref.read_text().splitlines(), f"{line} run {k}"
+
+
+# ---------------------------------------------------------------------- documentation
+def test_the_parameter_table_is_up_to_date():
+    """docs/parameters.md is what scripts/param_table.py writes (read as UTF-8 on every system)."""
+    spec = importlib.util.spec_from_file_location("param_table", ROOT / "scripts" / "param_table.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    assert script.table() == (ROOT / "docs" / "parameters.md").read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------- bad input

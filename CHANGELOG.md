@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Embedded solver checked against bandsolver:** a test compares the C++ program's own copy of the BAND solver with the library (v0.1.3) on 1,600 random systems, singular ones included. They agree exactly.
 - **Shorter routines in the Fortran and C++ programs (internal):** each is still one program with the same output. The protocol driver runs one step per routine, and the Newton step's scaling and tolerances have their own.
 - **Fix, general speciation solver (`speciation.py`):** without zinc or manganese in the solution it returned its starting guess, pH 6.0, as converged; 0.5 M MnSO₄ has pH 6.23. It now treats an absent element as a trace, starts from the acid content (compositions with acid, and some without, did not converge), and reports `converged` only if the balances, the ionic strength and the water activity all agree. Results that were right stay the same. `solve_warm`, which nothing used, is gone. The corrected model has its own solver (`eqchem.py`), whose results are unchanged bit for bit.
 - **PHREEQC databases** (`equilibria_db`, all three implementations): a file without a `SOLUTION_SPECIES` or `PHASES` section is an error that names the section. Before, Python stopped with an unclear error, and the Fortran and C++ programs ran without any equilibria if `SOLUTION_SPECIES` was missing.

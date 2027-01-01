@@ -205,8 +205,9 @@ def run_protocol(stepper, *, max_steps: Optional[int] = None, result=None, start
     def first_current(st: Step) -> float:
         return st.I * 1.0e-3 * p.mass if st.kind == "cc" else 0.0     # mA/g -> A
 
-    def finish(reason, k, I):
-        res.rows.append(stepper.row(t, state, mAhg, I, k))
+    def finish(reason, k, I, row=True):
+        if row:
+            res.rows.append(stepper.row(t, state, mAhg, I, k))
         res.exit_reason, res.steps, res.final_state, res.end = reason, n_done, state, (t, mAhg, I)
         return res
 
@@ -228,8 +229,7 @@ def run_protocol(stepper, *, max_steps: Optional[int] = None, result=None, start
         h_next, prev = dt, None              # adaptive: the next step, and (state, step) before this one
         while True:
             if max_steps is not None and n_done >= max_steps:
-                res.exit_reason, res.steps, res.final_state, res.end = "max_steps", n_done, state, (t, mAhg, I)
-                return res
+                return finish("max_steps", k, I, row=t > last_write)     # unless the last row holds this state
             if adaptive:
                 h = min(h_next, h_max, last_write + p.write_interval - t)
                 if st.t is not None:

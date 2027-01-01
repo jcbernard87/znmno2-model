@@ -18,7 +18,7 @@ test = ["pytest"]
 where = ["python"]
 
 [tool.setuptools.package-data]
-znmno2_model = ["data/*.txt", "data/README.md"]
+znmno2_model = ["default.nml", "data/*.txt", "data/README.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "private_checks"]

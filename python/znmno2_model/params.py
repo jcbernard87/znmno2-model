@@ -134,7 +134,7 @@ class Params:
     D_complex: float = 5.0e-6       # every other complex (assumed, no cited source yet; #1)
     # --- constants ---
     R: float = 8.314462618          # gas constant [J/mol/K]
-    T: float = 298.15               # temperature [K]
+    T: float = 298.15               # temperature [K]; only in RT/F: the equilibrium constants stay at 25 C
     F: float = 96485.33212          # Faraday constant [C/mol]
     # --- operation and numerics ---
     steps: str = "cc I=100 Vmin=1.0"   # protocol (docs/protocol.md); I in mA/g, positive = discharge

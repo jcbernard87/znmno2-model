@@ -101,7 +101,7 @@ module zn_params
         real(dp) :: z_transfer = 0.985_dp                  ! zmc_transfer: onset at z = z_transfer * zmax
         real(dp) :: D_complex = 5e-06_dp                   ! every other complex (assumed, no cited source yet; #1)
         real(dp) :: R = 8.314462618_dp                     ! gas constant [J/mol/K]
-        real(dp) :: T = 298.15_dp                          ! temperature [K]
+        real(dp) :: T = 298.15_dp                          ! temperature [K]; only in RT/F: the equilibrium constants stay at 25 C
         real(dp) :: F = 96485.33212_dp                     ! Faraday constant [C/mol]
         character(len=512) :: steps = 'cc I=100 Vmin=1.0'  ! protocol (docs/protocol.md); I in mA/g, positive = discharge
         integer :: cycles = 1                              ! number of times the protocol is repeated

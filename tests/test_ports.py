@@ -391,3 +391,24 @@ def test_params_built_in_python_are_checked():
         Params(sigma=float("nan"))
     with pytest.raises(ValueError, match="cycles must be at least 1"):
         Params().with_(cycles=-3)
+
+
+@pytest.mark.parametrize("text,missing", [("SOLUTION_SPECIES\nH2O = OH- + H+\n\tlog_k\t-14.0\n", "PHASES"),
+                                          ("PHASES\n", "SOLUTION_SPECIES")])
+@pytest.mark.parametrize("lang", ["fortran", "cpp"])
+def test_programs_name_the_section_a_phreeqc_file_lacks(lang, text, missing, tmp_path):
+    """Without SOLUTION_SPECIES they ran with no equilibria at all."""
+    (tmp_path / "db.dat").write_text(text)
+    inp = tmp_path / "in.nml"
+    _input(inp, tmp_path / "out.txt", {**FAST, "equilibria_db": str(tmp_path / "db.dat")})
+    r = subprocess.run([str(_program(lang)), str(inp)], capture_output=True, text=True, cwd=ROOT, timeout=60)
+    assert r.returncode != 0 and f"has no {missing} section" in r.stdout + r.stderr, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("lang", ["fortran", "cpp"])
+def test_programs_warn_about_a_temperature_far_from_25_C(lang, tmp_path):
+    inp = tmp_path / "in.nml"
+    for T, warned in ((333.15, True), (296.0, False)):
+        _input(inp, tmp_path / "out.txt", {**FAST, "T": T, "steps": "cc I=100 t=10"})
+        r = subprocess.run([str(_program(lang)), str(inp)], capture_output=True, text=True, cwd=ROOT, timeout=60)
+        assert r.returncode == 0 and ("equilibrium constants stay at 25 C" in r.stderr) == warned, r.stderr

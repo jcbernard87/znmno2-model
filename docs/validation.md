@@ -16,7 +16,7 @@ The references (the original sources, their parameter files and outputs) are not
 ## Corrected model
 
 **Speciation** (`tests/test_eqchem.py`):
-- agrees with the general solver `speciation.py` (ideal activities) to 10⁻⁹ in pH and 10⁻⁸ relative in every species, on salt and base solutions; `speciation.py` itself reproduces PHREEQC (same equilibria and activity model) to 1.3×10⁻⁵ pH for ionic strengths up to 1 mol/kg;
+- agrees with the general solver `speciation.py` (ideal activities) to 10⁻⁹ in pH and 10⁻⁸ relative in every species, on acid, salt and base solutions; `speciation.py` itself reproduces PHREEQC (same equilibria and activity model) to 1.3×10⁻⁵ pH for ionic strengths up to 1 mol/kg;
 - every balance closes to 10⁻¹² and the charge of the species equals that of the totals (acid, salt and base solutions);
 - reproduces Herrmann et al. (2023), Fig. S1: 2 M ZnSO₄ + 0.5 M MnSO₄ at pH 4 has 72.7 % ZnSO₄⁰, 15.2 % Zn(SO₄)₂²⁻, 12.0 % Zn²⁺;
 - sensitivities ∂x/∂T agree with central differences to 10⁻⁵.

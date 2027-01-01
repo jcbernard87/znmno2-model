@@ -1250,7 +1250,7 @@ struct Params {
     double z_transfer = 0.985;                // zmc_transfer: onset at z = z_transfer * zmax
     double D_complex = 5e-06;                 // every other complex (assumed, no cited source yet; #1)
     double R = 8.314462618;                   // gas constant [J/mol/K]
-    double T = 298.15;                        // temperature [K]
+    double T = 298.15;                        // temperature [K]; only in RT/F: the equilibrium constants stay at 25 C
     double F = 96485.33212;                   // Faraday constant [C/mol]
     std::string steps = "cc I=100 Vmin=1.0";  // protocol (docs/protocol.md); I in mA/g, positive = discharge
     int cycles = 1;                           // number of times the protocol is repeated
@@ -1576,7 +1576,7 @@ struct Eq {
         std::ifstream in(path);
         if (!in) die("equilibria_db not found");
         const double tk = 25.0 + 273.15;
-        bool in_block = false, have = false, ok = false;
+        bool in_block = false, ended = false, have = false, ok = false;
         double lk = 0;
         std::array<double, 4> v{};
         std::string cname, raw;
@@ -1592,7 +1592,10 @@ struct Eq {
                 if (trim(raw) == "SOLUTION_SPECIES" && raw.find_first_not_of(" \t") == 0) in_block = true;
                 continue;
             }
-            if (trim(raw) == "PHASES" && raw.find_first_not_of(" \t") == 0) break;
+            if (trim(raw) == "PHASES" && raw.find_first_not_of(" \t") == 0) {
+                ended = true;
+                break;
+            }
             std::replace(raw.begin(), raw.end(), '\t', ' ');      // tabs separate fields as spaces do
             std::string line = raw.substr(0, raw.find('#'));
             if (trim(line).empty()) continue;
@@ -1628,6 +1631,8 @@ struct Eq {
                 lk = a[0] + a[1] * tk + a[2] / tk + a[3] * std::log10(tk) + a[4] / (tk * tk) + a[5] * (tk * tk);
             }
         }
+        if (!in_block) die(path + " has no SOLUTION_SPECIES section: not a complete PHREEQC database");
+        if (!ended) die(path + " has no PHASES section: not a complete PHREEQC database");
         if (have && ok) add(cname, v, lk);
     }
 
@@ -3161,6 +3166,8 @@ std::string run_corrected(const Namelist& nl, const std::string& data_dir, std::
     check_choice("r3_ocp", m.p.r3_ocp, {"spline_nernst", "spline", "nernst"});
     check_choice("dt_mode", m.p.dt_mode, {"fixed", "adaptive"});
     validate(m.p);
+    if (std::abs(m.p.T - 298.15) > 5.0)
+        std::fprintf(stderr, "warning: T = %.2f K changes RT/F only; the equilibrium constants stay at 25 C\n", m.p.T);
     m.setup(data_dir);
     Driver drv(m);
     const std::string reason = drv.run(n_done, mAhg);

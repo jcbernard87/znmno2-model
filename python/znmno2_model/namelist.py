@@ -1,6 +1,6 @@
 """Reader for the shared input file (a Fortran namelist subset).
 
-The Fortran and C++ ports will read the same file. Supported syntax:
+The Fortran and C++ programs read the same file. Supported syntax:
 
     ! comment
     &group

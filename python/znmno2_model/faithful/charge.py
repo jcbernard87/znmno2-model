@@ -1,7 +1,6 @@
 """Faithful port of the original charge-line program (ZnMn02_v3, N = 5).
 
-Reproduces the original's output byte for byte, defects included (see docs/deviations.md when written;
-leads M-1 .. M-17 in the private plan). Written as a close transliteration of the Fortran so that every
+Reproduces the original's output byte for byte, defects included (M-1 .. M-17 in docs/deviations.md). Written as a close transliteration of the Fortran so that every
 floating-point operation happens in the same order:
 
 - scalar `math` functions (the same libm as gfortran), never numpy's vectorised transcendental functions;
@@ -15,14 +14,13 @@ Indices follow the Fortran: node j = 1..NJ is array index j-1; unknown k = 1..5 
 from __future__ import annotations
 
 import math
-from pathlib import Path
 
 import numpy as np
-
 
 from .. import tables
 from ..fortran_io import record
 from . import solver
+from .common import F32, FD, ONE_SIXTH_SP, Program, Stop, _exp, _log, _log10, _log10f, _pow, manual_spline, powi
 from .constants import Constants, Template, f32
 
 HEADER = (" time Voltage Current mAh/g State C_Zn(avg) C_Mn(avg) C_SO4(avg) pH_phreeq(avg) pH_ZHS(avg) "
@@ -31,128 +29,23 @@ HEADER = (" time Voltage Current mAh/g State C_Zn(avg) C_Mn(avg) C_SO4(avg) pH_p
           "R3_Exi(avg)  R1_I(avg) R2_I(avg) R3_I(Avg)  Area_KMn8O16 Area_ZMC Area_ZMC_max Area_ZHS  "
           "mAh/g_sim dom_react")
 
-F32 = np.float32
 EIGHT_THIRDS = f32(8.0 / 3.0)          # (8.0/3) and (8.0/3.0): single-precision constant folding
 TWO_THIRDS = f32(2.0 / 3.0)
 R2_U0 = float(F32(1.78) + F32(0.76))   # (1.78+0.76) folded in single precision
 PH_SLOPE = float(F32(0.0592) * F32(4.0))  # 0.0592*(8.0/2.0) folded in single precision
 C03_REF, C04_REF, C05_REF = f32(0.002), f32(0.0001), f32(0.0021)
-ZN_REF = f32(0.001)
 SOLID_LIMIT = f32(0.1)
-ONE_SIXTH_SP = f32(1.0 / 6.0)
-FD = f32(0.001)
 
 
-def _exp(x: float) -> float:
-    """exp with IEEE semantics (libm's exp; +inf on overflow, as in Fortran)."""
-    try:
-        return math.exp(x)
-    except OverflowError:
-        return math.inf
-
-
-def _log(x: float) -> float:
-    """log with IEEE semantics: -inf at 0, NaN for negative or NaN arguments."""
-    if x > 0.0:
-        return math.log(x)
-    if x == 0.0:
-        return -math.inf
-    return math.nan
-
-
-def _log10(x: float) -> float:
-    if x > 0.0:
-        return math.log10(x)
-    if x == 0.0:
-        return -math.inf
-    return math.nan
-
-
-def _pow(x: float, y: float) -> float:
-    """x**y for real y with IEEE semantics (libm's pow; inf/NaN instead of exceptions or complex)."""
-    try:
-        return math.pow(x, y)
-    except OverflowError:
-        return math.inf if (x > 0 or float(y).is_integer() and int(y) % 2 == 0) else -math.inf
-    except ValueError:
-        if x == 0.0 and y < 0:
-            return math.inf
-        return math.nan
-
-
-class Stop(Exception):
-    """The original program executed STOP (or EXIT) here; the message is what it printed."""
-
-
-def powi(x, n: int):
-    """x**n for a constant integer n as gcc evaluates it (repeated squaring)."""
-    r = 1.0 if not isinstance(x, np.floating) else x.dtype.type(1.0)
-    while n:
-        if n & 1:
-            r = r * x
-        x = x * x
-        n >>= 1
-    return r
-
-
-# ---------------------------------------------------------------------------------------- pH spline
-_ZN_PTS, _MN_PTS, _COEF = tables.ph_spline()
 _OCP_THETA, _OCP_COEF = tables.r3_ocp()
 _OCP_T = [float(x) for x in _OCP_THETA]
 _OCP_C = [[float(x) for x in row] for row in _OCP_COEF]
 
 
-def _log10f(x: np.float32) -> np.float32:
-    return F32(_log10(float(x)))
+class ChargeModel(Program):
+    header = HEADER
 
-
-def _basis(i: int, k: int, x: np.float32, t) -> np.float32:
-    """Recursive B-spline basis (1-based knot index i), in single precision."""
-    if i + k > len(t):                            # the original reads past the knot array here
-        if x != x:
-            return F32("nan")                     # NaN input: NaN whatever it reads
-        raise Stop(f"pH spline knot read out of bounds (t({i + k})): not reproducible")
-    if k == 1:
-        return F32(1.0) if (t[i - 1] <= x and x < t[i]) else F32(0.0)
-    a = (x - t[i - 1]) / (t[i + k - 2] - t[i - 1]) if t[i + k - 2] != t[i - 1] else F32(0.0)
-    b = (t[i + k - 1] - x) / (t[i + k - 1] - t[i]) if t[i + k - 1] != t[i] else F32(0.0)
-    return a * _basis(i, k - 1, x, t) + b * _basis(i + 1, k - 1, x, t)
-
-
-def _bisect(x, arr) -> int:
-    low, high = 1, len(arr)
-    while low < high:
-        mid = (low + high) // 2
-        if x < arr[mid - 1]:
-            high = mid
-        else:
-            low = mid + 1
-    return low
-
-
-def _find_interval(x, knots) -> int:
-    n = len(knots)
-    return max(min(_bisect(x, knots) - 1, n - 2), 0)
-
-
-def manual_spline(conc1: np.float32, conc2: np.float32) -> np.float32:
-    zn, mn = conc2, conc1                     # flipped on purpose in the original
-    lg_zn, lg_mn = _log10f(zn), _log10f(mn)
-    kx = ky = 3
-    ix, iy = _find_interval(lg_zn, _ZN_PTS), _find_interval(lg_mn, _MN_PTS)
-    bx = [(_basis(ix - kx + i, kx + 1, lg_zn, _ZN_PTS) if 1 <= ix - kx + i <= 153 - kx else F32(0.0)) for i in range(kx + 1)]
-    by = [(_basis(iy - ky + i, ky + 1, lg_mn, _MN_PTS) if 1 <= iy - ky + i <= 153 - ky else F32(0.0)) for i in range(ky + 1)]
-    ph = F32(0.0)
-    for i in range(1, 5):
-        for j in range(1, 5):
-            ci, cj = ix - kx + i - 1, iy - ky + j - 1
-            if 1 <= ci <= 149 and 1 <= cj <= 149:
-                ph = ph + _COEF[ci - 1, cj - 1] * bx[i - 1] * by[j - 1]
-    return ph
-
-
-class ChargeModel:
-    def __init__(self, template: Template):
+    def __init__(self, template: Template, solve=solver.solve):
         self.k = Constants().derive(template)
         k, v = self.k, self.k.values
         self.v = v
@@ -160,50 +53,13 @@ class ChargeModel:
         self.N, self.NJ, self.S = N, NJ, S
         self.RT = k.Rigc * k.Temp
         self._initial_condition()
-        # run state
-        self.time = 0.0
-        self.delT = k.delT_nominal
-        self.current = 0.0
-        self.c_density = 0.0
-        self.c_specific = 0.0
-        self.mAhg = 0.0
-        self.state = "D" if v["current"] >= 0.0 else "C"
-        self.anode_pot = 0.0
-        self.ramp_on = True
-        self.ramp_count = 0
-        self.ramp_initial = 0.0
-        self.ramp_target = v["ramp_current_target"]
-        self.last_write_time = 0                  # implicitly INTEGER in the original (D-4 pattern)
-        self.delC = np.zeros((NJ, N))
-        self.rows: list[str] = [HEADER]
+        self._start(solve)
 
     # ------------------------------------------------------------------ setup
     def _initial_condition(self):
         k, v = self.k, self.v
         N, NJ, S = self.N, self.NJ, self.S
-        len_sep, xmax = v["len_sep"], v["xmax"]
-        h_sep = len_sep / float(S - 2)
-        h_cath = xmax / float(NJ - S - 1)
-        xx, delx = np.zeros(NJ), np.zeros(NJ)
-        for j in range(1, NJ + 1):
-            if j == 1:
-                x = 0.0
-            elif j < S:
-                x = h_sep * float(j - 1) - h_sep / 2.0
-            elif j == S:
-                x = len_sep
-            elif j == NJ:
-                x = xmax + len_sep
-            else:
-                x = len_sep + h_cath * float(j - S) - h_cath / 2.0
-            xx[j - 1] = x
-        for j in range(2, NJ):
-            if j < S:
-                delx[j - 1] = h_sep
-            elif j > S:
-                delx[j - 1] = h_cath
-        delx[0] = delx[S - 1] = delx[NJ - 1] = 0.0
-        self.xx, self.delx = xx, delx
+        self._mesh()
         c = np.zeros((NJ, N))
         z = dict(KMn8O16=np.zeros(NJ), ZHS=np.zeros(NJ), ZMCx=np.zeros(NJ), ZMC_max=np.zeros(NJ),
                  por=np.zeros(NJ), tort=np.zeros(NJ), a_K=np.zeros(NJ), a_ZHS=np.zeros(NJ), a_ZMCx=np.zeros(NJ),
@@ -404,10 +260,6 @@ class ChargeModel:
                 d[m] = [(t1[q] - t2[q]) / (2.0 * st) for q in range(3, 7)]
         return d
 
-    def zn_anode_pot(self, c_zn):
-        k = self.k
-        return f32(-0.762) + (k.Rigc * k.Temp / (2.0 * k.Fconst)) * _log(c_zn / ZN_REF)
-
     # ------------------------------------------------------------------ one linearized step
     def assemble(self):
         """fillmat + ABDGXY for every node: the blocks of A delta_{j-1} + B delta_j + D delta_{j+1} = G."""
@@ -601,7 +453,6 @@ class ChargeModel:
     # ------------------------------------------------------------------ output
     def write_row(self):
         NJ, S = self.NJ, self.S
-        n = NJ - S - 1
         idx = range(S, NJ - 1)                    # Fortran SEP_NODE+1 .. NJ-1
         r_all = {2: [[0.0] * 4 for _ in range(NJ)], 3: [[0.0] * 4 for _ in range(NJ)]}
         for j in range(S + 1, NJ + 1):
@@ -613,61 +464,24 @@ class ChargeModel:
                 r_all[2][i] = r2[:4]
                 r_all[3][i] = r3[:4]
 
-        def mean_div(arr):                        # SUM(x(a:b)/n): divide each, then add in order
-            acc = 0.0
-            for i in idx:
-                acc = acc + arr[i] / n
-            return acc
-
-        def sum_div(vals):                        # SUM(x(a:b))/n
-            acc = 0.0
-            for x in vals:
-                acc = acc + x
-            return acc / n
-
         s, c = self.s, self.c
-        r1 = [sum_div([0.0 for _ in idx])] * 4
-        r2 = [sum_div([r_all[2][i][q] for i in idx]) for q in range(4)]
-        r3 = [sum_div([r_all[3][i][q] for i in idx]) for q in range(4)]
-        temp = [abs(r1[3]), abs(r2[3]), abs(r3[3]), abs(sum_div([0.0 for _ in idx]))]
+        r1 = [self._sum_div([0.0 for _ in idx])] * 4
+        r2 = [self._sum_div([r_all[2][i][q] for i in idx]) for q in range(4)]
+        r3 = [self._sum_div([r_all[3][i][q] for i in idx]) for q in range(4)]
+        temp = [abs(r1[3]), abs(r2[3]), abs(r3[3]), abs(self._sum_div([0.0 for _ in idx]))]
         dom = max(range(4), key=lambda q: (temp[q], -q)) + 1
         items = [self.time, float(c[NJ - 1, 0]), self.current, self.mAhg, self.state,
-                 mean_div(c[:, 2]), mean_div(c[:, 3]), mean_div(c[:, 4]),
-                 mean_div(s["pH_phreeqc"]), mean_div(s["pH_ZHS"]), mean_div(s["pH_standard"]),
-                 mean_div(s["KMn8O16"]), mean_div(s["ZMCx"]), mean_div(s["ZMC_max"]), mean_div(s["ZHS"]),
-                 mean_div(s["ratio"]),
+                 self._mean_div(c[:, 2]), self._mean_div(c[:, 3]), self._mean_div(c[:, 4]),
+                 self._mean_div(s["pH_phreeqc"]), self._mean_div(s["pH_ZHS"]), self._mean_div(s["pH_standard"]),
+                 self._mean_div(s["KMn8O16"]), self._mean_div(s["ZMCx"]), self._mean_div(s["ZMC_max"]), self._mean_div(s["ZHS"]),
+                 self._mean_div(s["ratio"]),
                  r1[0], r2[0], r3[0], r1[1], r2[1], r3[1], r1[2], r2[2], r3[2], r1[3], r2[3], r3[3],
-                 sum_div([s["a_K"][i] for i in idx]), sum_div([s["a_ZMCx"][i] for i in idx]),
-                 sum_div([s["a_ZMC_max"][i] for i in idx]), sum_div([s["a_ZHS"][i] for i in idx]),
+                 self._sum_div([s["a_K"][i] for i in idx]), self._sum_div([s["a_ZMCx"][i] for i in idx]),
+                 self._sum_div([s["a_ZMC_max"][i] for i in idx]), self._sum_div([s["a_ZHS"][i] for i in idx]),
                  self.mAhg * self.v["AM_Grams"] / self.v["AM_Grams_sim"], dom]
         self.rows.append(record(*items))
 
     # ------------------------------------------------------------------ main loop
-    def current_ramp(self):
-        if self.ramp_on:
-            if self.ramp_count == 0:
-                self.ramp_initial = self.current
-            self.delT = self.k.ramp_delT
-            self.current = (float(self.ramp_count) * (self.ramp_target - self.ramp_initial) / float(self.k.ramp_iters)) \
-                + self.ramp_initial
-            self.ramp_count += 1
-            if self.ramp_count == self.k.ramp_iters:
-                self.current = self.ramp_target
-                self.ramp_on = False
-                self.ramp_count = 0
-                self.delT = self.k.delT_nominal
-        self.c_density = self.current / self.v["Area_CS"]
-        self.c_specific = self.current / self.v["AM_Grams"]
-
-    def _maybe_write(self, it):
-        if it >= self.k.ramp_iters:
-            if (self.time - self.k.write_time_density) >= self.last_write_time:
-                self.write_row()
-                self.last_write_time = int(self.time)
-        elif it == 1:
-            self.write_row()
-            self.last_write_time = int(self.time)
-
     def run(self, max_steps: int | None = None, on_step=None) -> str:
         """Run to an exit; returns the reason the original printed."""
         NJ = self.NJ
@@ -688,42 +502,20 @@ class ChargeModel:
             if c[NJ - 1, 0] >= f32(1.8):
                 return "EXIT BECAUSE Upper VOLTAGE CUTOFF"
             self.current_ramp()
-            if self.current > 1.0e-10:
-                self.state = "D"
-            elif self.current <= -1.0e-10:
-                self.state = "C"
-            else:
-                self.state = "R"
             if it >= self.k.ramp_iters:
-                if (self.time - self.k.write_time_density) >= self.last_write_time:
-                    self.write_row()
-                    self.last_write_time = int(self.time)
+                self._write_if_due()
             elif it == 1:
-                self.write_row()
-                self.last_write_time = int(self.time)
+                self._write_now()
             A, B, D, G = self.assemble()
-            self.delC = solver.solve(A, B, D, G)
+            self.delC = self.solve(A, B, D, G)
             self.c = self.c + self.delC
             try:
                 self.update_other_variables(it)
             except Stop as e:
                 return str(e)
-            if np.isnan(self.c).any():
-                return "NaN in cprev"
-            if np.isnan(self.delC).any():
-                return "NaN in delC"
-            if any(np.isnan(x).any() for x in self.last_coeffs):
-                return "NaN in coefficients"
-            if (self.time - self.k.write_time_density) >= self.last_write_time:
-                self.write_row()
-                self.last_write_time = int(self.time)
-            self.time = self.time + self.delT
-            if self.state == "D":
-                self.mAhg = self.mAhg + 1000.0 * self.c_specific * self.delT / 3600.0
-            elif self.state == "C":
-                self.mAhg = self.mAhg - 1000.0 * self.c_specific * self.delT / 3600.0
+            if nan := self._nan_exit():
+                return nan
+            self._write_if_due()
+            self._count_charge()
             if on_step is not None:
                 on_step(it, self)
-
-    def write(self, path):
-        Path(path).write_text("\n".join(self.rows) + "\n")

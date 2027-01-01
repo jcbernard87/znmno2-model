@@ -216,6 +216,34 @@ class Activity:
         return -self.A * sp.z ** 2 * (sI / (1.0 + sI) - 0.3 * I)
 
 
+def _first_root(speciate, lo, hi, x):
+    """The first root of g(ln I) above lo, and the unknowns x near it; speciate(ln I, x) returns (g, x, m).
+    A scan for the first sign change of g from low I (the branch PHREEQC reaches from pure water), then bisection."""
+    g_prev, x_scan, _ = speciate(lo, x)
+    a, b = lo.copy(), hi.copy()
+    found = np.zeros(lo.shape, bool)
+    x_lo = x_scan.copy()
+    for t in np.linspace(0.0, 1.0, 25)[1:]:
+        l_t = lo + t * (hi - lo)
+        g_t, x_t, _ = speciate(l_t, x_scan)
+        cross = ~found & (g_prev > 0) & (g_t <= 0)
+        a = np.where(cross, l_t - (hi - lo) / 24.0, a)
+        b = np.where(cross, l_t, b)
+        x_lo = np.where(cross[..., None], x_scan, x_lo)
+        found |= cross
+        if found.all():                       # higher I: activity coefficients beyond any range
+            break
+        g_prev, x_scan = g_t, x_t
+    xb = x_lo
+    for _ in range(60):                                                 # bisection on [a, b]
+        mid = 0.5 * (a + b)
+        g_m, xb, _ = speciate(mid, xb)
+        a, b = np.where(g_m > 0, mid, a), np.where(g_m > 0, b, mid)
+        if np.max(b - a) < 1e-13:
+            break
+    return 0.5 * (a + b), xb
+
+
 class Speciation:
     """Vectorized solver: pH and species distribution for arrays of total Zn, Mn, S (mol/kgw)."""
 
@@ -315,30 +343,7 @@ class Speciation:
         lo = np.log(np.maximum(1e-9, 1e-3 * (zn + mn)))
         hi = np.log(0.5 * (36.0 * (zn + mn + s)) + 1.0)
         for it in range(max_iter):
-            # scan for the first sign change of g from low I (the branch PHREEQC reaches from pure water)
-            g_prev, x_scan, _ = speciate(lo, x)
-            a, b = lo.copy(), hi.copy()
-            found = np.zeros(n, bool)
-            x_lo = x_scan.copy()
-            for t in np.linspace(0.0, 1.0, 25)[1:]:
-                l_t = lo + t * (hi - lo)
-                g_t, x_t, _ = speciate(l_t, x_scan)
-                cross = ~found & (g_prev > 0) & (g_t <= 0)
-                a = np.where(cross, l_t - (hi - lo) / 24.0, a)
-                b = np.where(cross, l_t, b)
-                x_lo = np.where(cross[..., None], x_scan, x_lo)
-                found |= cross
-                if found.all():                       # higher I: activity coefficients beyond any range
-                    break
-                g_prev, x_scan = g_t, x_t
-            xb = x_lo
-            for _ in range(60):                                                 # bisection on [a, b]
-                mid = 0.5 * (a + b)
-                g_m, xb, _ = speciate(mid, xb)
-                a, b = np.where(g_m > 0, mid, a), np.where(g_m > 0, b, mid)
-                if np.max(b - a) < 1e-13:
-                    break
-            lnI = 0.5 * (a + b)
+            lnI, xb = _first_root(speciate, lo, hi, x)
             g, x, m = speciate(lnI, xb)
             aw_old = aw
             aw = np.clip(1.0 - 0.017 * m.sum(axis=-1), 0.05, 1.0) if self.act.kind != "ideal" else np.ones(n)

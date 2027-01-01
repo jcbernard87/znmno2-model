@@ -1,4 +1,4 @@
-"""The corrected model's options (plan: option matrix B): conservation, limits, and the Jacobian."""
+"""The corrected model's options (docs/model.md): conservation, limits, and the Jacobian."""
 import numpy as np
 import pytest
 

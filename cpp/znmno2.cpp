@@ -1192,7 +1192,7 @@ struct Params {
     double z_ZMO = 0.5;                       // Zn per Mn in the dissolving phase
     double zmin = 0.2;                        // insertion range of the host (Zn per Mn)
     double zmax = 0.5;                        // Zn per Mn of the full host
-    double theta0 = 0.001;                    // initial insertion fraction (0 = zmin, charged)
+    double theta0 = 0.001;                    // initial insertion fraction, between 0 (z = zmin, charged) and 1
     double mass_AM = 0.0;                     // active mass [g] for mAh/g; 0 = MnO2-equivalent mass of the solids
     double c_ZnSO4 = 2.0;                     // initial ZnSO4 [mol/L]
     double c_MnSO4 = 0.05;                    // initial MnSO4 [mol/L]
@@ -2802,7 +2802,7 @@ std::vector<Step> parse_protocol(const std::string& text, const Params& p) {
         steps.push_back(st);
     }
     std::vector<Step> all;
-    for (int c = 0; c < std::max(1, p.cycles); ++c) all.insert(all.end(), steps.begin(), steps.end());
+    for (int c = 0; c < p.cycles; ++c) all.insert(all.end(), steps.begin(), steps.end());
     return all;
 }
 
@@ -3095,6 +3095,49 @@ void check_choice(const std::string& name, const std::string& val, std::initiali
     die(name + " must be one of the allowed values, got '" + val + "'");
 }
 
+// Values no run can use are an error, as in the Python package (Params.validate).
+void validate(const Params& p) {
+    auto need = [](bool ok, const std::string& msg) { if (!ok) throw std::runtime_error(msg); };
+    using Values = std::vector<std::pair<std::string, double>>;
+    for (const auto& [name, x] : Values{
+         {"A_cell", p.A_cell}, {"tau_probe", p.tau_probe}, {"L_sep", p.L_sep}, {"tau_factor_sep", p.tau_factor_sep},
+         {"L_cath", p.L_cath}, {"tau_factor_cath", p.tau_factor_cath}, {"sigma", p.sigma}, {"M_MnO2", p.M_MnO2},
+         {"rho_MnO2", p.rho_MnO2}, {"rho_ZMO", p.rho_ZMO}, {"rho_host", p.rho_host}, {"M_ZHS", p.M_ZHS},
+         {"rho_ZHS", p.rho_ZHS}, {"r_MnO2", p.r_MnO2}, {"r_ZMO", p.r_ZMO}, {"r_host", p.r_host}, {"r_ZHS", p.r_ZHS},
+         {"D_Zn", p.D_Zn}, {"D_Mn", p.D_Mn}, {"D_SO4", p.D_SO4}, {"D_H", p.D_H}, {"alpha1", p.alpha1},
+         {"alpha2", p.alpha2}, {"alpha3", p.alpha3}, {"c_ref3", p.c_ref3}, {"k_an", p.k_an},
+         {"alpha_an", p.alpha_an}, {"zhs_nucleation", p.zhs_nucleation}, {"M_ZnO", p.M_ZnO}, {"rho_ZnO", p.rho_ZnO},
+         {"M_ZnOH2", p.M_ZnOH2}, {"rho_ZnOH2", p.rho_ZnOH2}, {"r3_end_width", p.r3_end_width}, {"D_OH", p.D_OH},
+         {"D_HSO4", p.D_HSO4}, {"D_complex", p.D_complex}, {"z_transfer", p.z_transfer}, {"R", p.R}, {"T", p.T},
+         {"F", p.F}, {"dt", p.dt}, {"write_interval", p.write_interval}, {"newton_tol", p.newton_tol},
+         {"dt_min", p.dt_min}})
+        need(x > 0.0, name + " must be positive");
+    for (const auto& [name, x] : Values{
+         {"L_probe", p.L_probe}, {"vf_MnO2", p.vf_MnO2}, {"vf_ZMO", p.vf_ZMO}, {"vf_host", p.vf_host},
+         {"vf_ZHS", p.vf_ZHS}, {"mass_AM", p.mass_AM}, {"c_ZnSO4", p.c_ZnSO4}, {"c_MnSO4", p.c_MnSO4},
+         {"c_H2SO4", p.c_H2SO4}, {"k1", p.k1}, {"k2", p.k2}, {"a_seed_R2", p.a_seed_R2}, {"k3", p.k3},
+         {"k_ZHS", p.k_ZHS}, {"a_seed_ZHS", p.a_seed_ZHS}, {"k_ZnO", p.k_ZnO}, {"k_ZnOH2", p.k_ZnOH2},
+         {"k_transfer", p.k_transfer}, {"zmin", p.zmin}, {"z_ZMO", p.z_ZMO}, {"rtol", p.rtol}, {"atol", p.atol},
+         {"dt_max", p.dt_max}})
+        need(x >= 0.0, name + " must be 0 or more");
+    for (const auto& [name, x] : Values{{"eps_cath", p.eps_cath}, {"theta0", p.theta0}})
+        need(x > 0.0 && x < 1.0, name + " must be between 0 and 1");
+    for (const auto& [name, x] : Values{{"eps_probe", p.eps_probe}, {"eps_sep", p.eps_sep}})
+        need(x > 0.0 && x <= 1.0, name + " must be above 0 and at most 1");
+    need(p.n_sep >= 1, "n_sep must be at least 1, got " + std::to_string(p.n_sep));
+    need(p.n_cath >= 1, "n_cath must be at least 1, got " + std::to_string(p.n_cath));
+    need(p.newton_max_iter >= 1, "newton_max_iter must be at least 1, got " + std::to_string(p.newton_max_iter));
+    need(p.cycles >= 1, "cycles must be at least 1, got " + std::to_string(p.cycles));
+    need(p.profile_every >= 0, "profile_every must be at least 0, got " + std::to_string(p.profile_every));
+    need(p.L_probe == 0.0 || p.n_probe >= 1, "n_probe must be at least 1, got " + std::to_string(p.n_probe));
+    need(p.zmin < p.zmax, "zmin must be below zmax");
+    need(p.eps_cath + p.vf_MnO2 + p.vf_ZMO + p.vf_host + p.vf_ZHS <= 1.0 + 1e-12,
+         "cathode porosity + volume fractions of the solids exceed 1");
+    need(p.V_min < p.V_max, "V_min must be below V_max");
+    need(p.rtol > 0.0 || p.atol > 0.0, "rtol and atol must not both be 0");
+    need(p.dt_min <= (p.dt_max > 0.0 ? p.dt_max : p.write_interval), "dt_min must be at most dt_max (write_interval if that is 0)");
+}
+
 std::string run_corrected(const Namelist& nl, const std::string& data_dir, std::string& out_file, int& n_done, double& mAhg) {
     Model m;
     Fields fields(m.p);
@@ -3117,7 +3160,7 @@ std::string run_corrected(const Namelist& nl, const std::string& data_dir, std::
     check_choice("zhs", m.p.zhs, {"kinetic", "equilibrium", "lumped", "off"});
     check_choice("r3_ocp", m.p.r3_ocp, {"spline_nernst", "spline", "nernst"});
     check_choice("dt_mode", m.p.dt_mode, {"fixed", "adaptive"});
-    if (m.p.profile_every < 0) die("profile_every must be at least 0, got " + std::to_string(m.p.profile_every));
+    validate(m.p);
     m.setup(data_dir);
     Driver drv(m);
     const std::string reason = drv.run(n_done, mAhg);

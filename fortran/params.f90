@@ -43,7 +43,7 @@ module zn_params
         real(dp) :: z_ZMO = 0.5_dp                         ! Zn per Mn in the dissolving phase
         real(dp) :: zmin = 0.2_dp                          ! insertion range of the host (Zn per Mn)
         real(dp) :: zmax = 0.5_dp                          ! Zn per Mn of the full host
-        real(dp) :: theta0 = 0.001_dp                      ! initial insertion fraction (0 = zmin, charged)
+        real(dp) :: theta0 = 0.001_dp                      ! initial insertion fraction, between 0 (z = zmin, charged) and 1
         real(dp) :: mass_AM = 0.0_dp                       ! active mass [g] for mAh/g; 0 = MnO2-equivalent mass of the solids
         real(dp) :: c_ZnSO4 = 2.0_dp                       ! initial ZnSO4 [mol/L]
         real(dp) :: c_MnSO4 = 0.05_dp                      ! initial MnSO4 [mol/L]
@@ -249,10 +249,6 @@ contains
         p%columns = columns; p%profile_file = profile_file; p%profile_vars = profile_vars
         p%profile_every = profile_every; p%profile_times = profile_times
         p%dt_mode = dt_mode; p%rtol = rtol; p%atol = atol; p%dt_min = dt_min; p%dt_max = dt_max
-        if (p%profile_every < 0) then
-            write(*, '(A,I0)') 'error: profile_every must be at least 0, got ', p%profile_every
-            stop 1
-        end if
         call check(p%ph_mode, [character(len=16) :: 'speciation', 'zhs_equilibrium', 'fixed', 'spline'], 'ph_mode')
         call check(p%species, [character(len=16) :: 'with_H', 'no_H'], 'species')
         call check(p%transport, [character(len=16) :: 'ions', 'quasi'], 'transport')
@@ -260,6 +256,7 @@ contains
         call check(p%zhs, [character(len=16) :: 'kinetic', 'equilibrium', 'lumped', 'off'], 'zhs')
         call check(p%r3_ocp, [character(len=16) :: 'spline_nernst', 'spline', 'nernst'], 'r3_ocp')
         call check(p%dt_mode, [character(len=16) :: 'fixed', 'adaptive'], 'dt_mode')
+        call validate(p)
     contains
         subroutine check(val, allowed, name)
             character(len=*), intent(in) :: val, allowed(:), name
@@ -269,6 +266,63 @@ contains
             end if
         end subroutine check
     end subroutine read_params
+
+    subroutine validate(p)
+        !! Values no run can use are an error, as in the Python package (Params.validate).
+        type(params_t), intent(in) :: p
+        call need_all([character(len=16) :: &
+                'A_cell', 'tau_probe', 'L_sep', 'tau_factor_sep', 'L_cath', 'tau_factor_cath', 'sigma', &
+                'M_MnO2', 'rho_MnO2', 'rho_ZMO', 'rho_host', 'M_ZHS', 'rho_ZHS', 'r_MnO2', 'r_ZMO', 'r_host', &
+                'r_ZHS', 'D_Zn', 'D_Mn', 'D_SO4', 'D_H', 'alpha1', 'alpha2', 'alpha3', 'c_ref3', 'k_an', &
+                'alpha_an', 'zhs_nucleation', 'M_ZnO', 'rho_ZnO', 'M_ZnOH2', 'rho_ZnOH2', 'r3_end_width', &
+                'D_OH', 'D_HSO4', 'D_complex', 'z_transfer', 'R', 'T', 'F', 'dt', 'write_interval', &
+                'newton_tol', 'dt_min'], &
+            [p%A_cell, p%tau_probe, p%L_sep, p%tau_factor_sep, p%L_cath, p%tau_factor_cath, p%sigma, &
+                p%M_MnO2, p%rho_MnO2, p%rho_ZMO, p%rho_host, p%M_ZHS, p%rho_ZHS, p%r_MnO2, p%r_ZMO, p%r_host, &
+                p%r_ZHS, p%D_Zn, p%D_Mn, p%D_SO4, p%D_H, p%alpha1, p%alpha2, p%alpha3, p%c_ref3, p%k_an, &
+                p%alpha_an, p%zhs_nucleation, p%M_ZnO, p%rho_ZnO, p%M_ZnOH2, p%rho_ZnOH2, p%r3_end_width, &
+                p%D_OH, p%D_HSO4, p%D_complex, p%z_transfer, p%R, p%T, p%F, p%dt, p%write_interval, &
+                p%newton_tol, p%dt_min] > 0, 'positive')
+        call need_all([character(len=16) :: &
+                'L_probe', 'vf_MnO2', 'vf_ZMO', 'vf_host', 'vf_ZHS', 'mass_AM', 'c_ZnSO4', 'c_MnSO4', &
+                'c_H2SO4', 'k1', 'k2', 'a_seed_R2', 'k3', 'k_ZHS', 'a_seed_ZHS', 'k_ZnO', 'k_ZnOH2', &
+                'k_transfer', 'zmin', 'z_ZMO', 'rtol', 'atol', 'dt_max'], &
+            [p%L_probe, p%vf_MnO2, p%vf_ZMO, p%vf_host, p%vf_ZHS, p%mass_AM, p%c_ZnSO4, p%c_MnSO4, &
+                p%c_H2SO4, p%k1, p%k2, p%a_seed_R2, p%k3, p%k_ZHS, p%a_seed_ZHS, p%k_ZnO, p%k_ZnOH2, &
+                p%k_transfer, p%zmin, p%z_ZMO, p%rtol, p%atol, p%dt_max] >= 0, '0 or more')
+        call need_all([character(len=16) :: 'eps_cath', 'theta0'], &
+            [p%eps_cath, p%theta0] > 0 .and. [p%eps_cath, p%theta0] < 1, 'between 0 and 1')
+        call need_all([character(len=16) :: 'eps_probe', 'eps_sep'], &
+            [p%eps_probe, p%eps_sep] > 0 .and. [p%eps_probe, p%eps_sep] <= 1, 'above 0 and at most 1')
+        call need_all([character(len=16) :: 'n_sep', 'n_cath', 'newton_max_iter', 'cycles'], &
+            [p%n_sep, p%n_cath, p%newton_max_iter, p%cycles] >= 1, 'at least 1')
+        call need_all([character(len=16) :: 'profile_every'], [p%profile_every] >= 0, 'at least 0')
+        call need(.not. p%L_probe > 0 .or. p%n_probe >= 1, 'n_probe must be at least 1')
+        call need(p%zmin < p%zmax, 'zmin must be below zmax')
+        call need(p%eps_cath + p%vf_MnO2 + p%vf_ZMO + p%vf_host + p%vf_ZHS <= 1 + 1.0e-12_dp, &
+            'cathode porosity + volume fractions of the solids exceed 1')
+        call need(p%V_min < p%V_max, 'V_min must be below V_max')
+        call need(p%rtol > 0 .or. p%atol > 0, 'rtol and atol must not both be 0')
+        call need(p%dt_min <= merge(p%dt_max, p%write_interval, p%dt_max > 0), &
+            'dt_min must be at most dt_max (write_interval if that is 0)')
+    end subroutine validate
+
+    subroutine need_all(names, ok, rule)
+        character(len=*), intent(in) :: names(:), rule
+        logical, intent(in) :: ok(:)
+        integer :: i
+        do i = 1, size(ok)
+            call need(ok(i), trim(names(i))//' must be '//rule)
+        end do
+    end subroutine need_all
+
+    subroutine need(ok, msg)
+        logical, intent(in) :: ok
+        character(len=*), intent(in) :: msg
+        if (ok) return
+        write(*, '(A)') 'error: '//msg
+        stop 1
+    end subroutine need
 
     real(dp) function M_ZMO(p)
         type(params_t), intent(in) :: p

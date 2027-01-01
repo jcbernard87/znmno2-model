@@ -1506,9 +1506,9 @@ contains
             end if
             if (len_trim(rest) == 0) exit
         end do
-        nsteps = n*max(1, p%cycles)
+        nsteps = n*p%cycles
         allocate(steps(nsteps))
-        do sc = 1, max(1, p%cycles)
+        do sc = 1, p%cycles
             steps((sc-1)*n+1:sc*n) = tmp(1:n)
         end do
     contains

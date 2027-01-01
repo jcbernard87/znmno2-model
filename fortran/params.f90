@@ -4,10 +4,10 @@
 !>
 !> SPDX-License-Identifier: BSD-3-Clause
 module zn_params
-    use, intrinsic :: iso_fortran_env, only: dp => real64
+    use, intrinsic :: iso_fortran_env, only: dp => real64, error_unit
     implicit none
     private
-    public :: dp, params_t, read_params, M_ZMO, M_host, active_mass
+    public :: dp, params_t, read_params, M_ZMO, M_host, active_mass, stop_with_error
 
     type :: params_t
         real(dp) :: A_cell = 0.178134094_dp                ! cross-section of the cell [cm2], the same in every region (1-D)
@@ -323,6 +323,13 @@ contains
         write(*, '(A)') 'error: '//msg
         stop 1
     end subroutine need
+
+    subroutine stop_with_error(msg)
+        !! Message on stderr and a non-zero exit status (a plain stop 'message' exits with 0).
+        character(len=*), intent(in) :: msg
+        write(error_unit, '(A)') 'error: '//msg
+        error stop 2
+    end subroutine stop_with_error
 
     real(dp) function M_ZMO(p)
         type(params_t), intent(in) :: p

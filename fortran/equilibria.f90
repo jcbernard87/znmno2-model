@@ -6,7 +6,7 @@
 !>
 !> SPDX-License-Identifier: BSD-3-Clause
 module zn_equilibria
-    use zn_params, only: dp
+    use zn_params, only: dp, stop_with_error
     implicit none
     private
     public :: eq_t, eq_init, eq_solve, eq_species, eq_sensitivity, LN10, solve_dense
@@ -35,7 +35,7 @@ contains
             if (e%names(k) == name) exit
         end do
         if (k > e%ns) then
-            if (e%ns == MAXSP) stop 'too many species in the equilibria database'
+            if (e%ns == MAXSP) call stop_with_error('too many species in the equilibria database')
             e%ns = e%ns + 1
             k = e%ns
         end if
@@ -116,7 +116,7 @@ contains
         real(dp) :: val
         integer :: u, ios, k, h
         open(newunit=u, file=trim(path), status='old', action='read', iostat=ios)
-        if (ios /= 0) stop 'logk_file not found'
+        if (ios /= 0) call stop_with_error('logk_file not found')
         do
             read(u, '(A)', iostat=ios) line
             if (ios /= 0) exit
@@ -148,7 +148,7 @@ contains
         integer :: u, ios, h, eqp, nl, nr, i
         tk = 25.0_dp + 273.15_dp
         open(newunit=u, file=trim(path), status='old', action='read', iostat=ios)
-        if (ios /= 0) stop 'equilibria_db not found'
+        if (ios /= 0) call stop_with_error('equilibria_db not found')
         in_block = .false.; ended = .false.; have = .false.; ok = .false.
         logk = 0; nu = 0; cname = ''
         do

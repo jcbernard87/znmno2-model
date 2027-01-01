@@ -10,6 +10,7 @@
 module zn_faithful
     use, intrinsic :: iso_fortran_env, only: dp => real64, sp => real32
     use, intrinsic :: ieee_arithmetic, only: ieee_is_nan, ieee_value, ieee_quiet_nan
+    use zn_params, only: stop_with_error
     use bandsolver_kernel, only: band_solve, BAND_OK, BAND_NON_FINITE, PIVOT_LEGACY, SINGULAR_EXACT
     implicit none
     private
@@ -76,7 +77,7 @@ contains
         applied_current_ = applied_current; porosity_ = porosity; volfrac_mno2_ = volfrac_mno2
         stated_mass_loading_ = stated_mass_loading; zhs_ksp_ = zhs_ksp; rxnk_5_ = rxnk_5; fraction_kmno2_ = fraction_kmno2
         ph = (line == 'phcell')
-        if (.not. ph .and. line /= 'charge') stop 'faithful line must be charge or phcell'
+        if (.not. ph .and. line /= 'charge') call stop_with_error('faithful line must be charge or phcell')
         call read_tables(data_dir)
         call constants()
         call initial_condition()
@@ -304,7 +305,7 @@ contains
                 bf = ieee_value(bf, ieee_quiet_nan)
                 return
             end if
-            stop 'pH spline knot read out of bounds: not reproducible'
+            call stop_with_error('pH spline knot read out of bounds: not reproducible')
         end if
         if (k == 1) then
             if (t(i) <= x .and. x < t(i+1)) then
@@ -421,7 +422,7 @@ contains
             r3_ocp_spline = theta
             return
         end if
-        if (ind < 1 .or. ind > 50) stop 'R3 OCP spline read out of bounds (M-17): not reproducible'
+        if (ind < 1 .or. ind > 50) call stop_with_error('R3 OCP spline read out of bounds (M-17): not reproducible')
         p1 = ocp_c(ind,1); p2 = ocp_c(ind,2); p3 = ocp_c(ind,3); p4 = ocp_c(ind,4)
         d = theta - ocp_t(ind)
         r3_ocp_spline = p1*d**3 + p2*d**2 + p3*d + p4

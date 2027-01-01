@@ -144,12 +144,12 @@ contains
         character(len=1024) :: raw, line, lhs, rhs, opt
         character(len=32) :: cname, sp(20)
         real(dp) :: cf(20), nu(4), logk, a(6), tk
-        logical :: in_block, have, ok
+        logical :: in_block, ended, have, ok
         integer :: u, ios, h, eqp, nl, nr, i
         tk = 25.0_dp + 273.15_dp
         open(newunit=u, file=trim(path), status='old', action='read', iostat=ios)
         if (ios /= 0) stop 'equilibria_db not found'
-        in_block = .false.; have = .false.; ok = .false.
+        in_block = .false.; ended = .false.; have = .false.; ok = .false.
         logk = 0; nu = 0; cname = ''
         do
             read(u, '(A)', iostat=ios) raw
@@ -158,7 +158,10 @@ contains
                 if (trim(raw) == 'SOLUTION_SPECIES' .or. trim(raw) == 'SOLUTION_SPECIES'//achar(13)) in_block = .true.
                 cycle
             end if
-            if (trim(raw) == 'PHASES') exit
+            if (trim(raw) == 'PHASES' .or. trim(raw) == 'PHASES'//achar(13)) then
+                ended = .true.
+                exit
+            end if
             do i = 1, len_trim(raw)                      ! tabs separate fields as spaces do
                 if (raw(i:i) == achar(9)) raw(i:i) = ' '
             end do
@@ -198,6 +201,11 @@ contains
                 logk = a(1) + a(2)*tk + a(3)/tk + a(4)*log10(tk) + a(5)/tk**2 + a(6)*tk**2
             end if
         end do
+        if (.not. ended) then
+            write(*, '(A)') 'error: '//trim(path)//' has no '//trim(merge('PHASES          ', 'SOLUTION_SPECIES', in_block))// &
+                ' section: not a complete PHREEQC database'
+            stop 1
+        end if
         if (have .and. ok) call add_species(e, cname, nu, logk)
         close(u)
     contains

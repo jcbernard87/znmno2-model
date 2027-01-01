@@ -47,6 +47,35 @@ def _parse_side(side: str) -> list[tuple[float, str]]:
     return terms
 
 
+def newton(residual, jacobian, x, *, tol, max_iter):
+    """Newton's method for many independent small systems F(x) = 0 at once; x has shape (..., n).
+
+    residual(x) returns (F, ...), and jacobian takes what follows F in it. The step is scaled to at most 1
+    (one decade in log10 unknowns) and halved until |F| falls. Returns x and the last residual(x).
+    """
+    r = residual(x)
+    for _ in range(max_iter):
+        F = r[0]
+        err = np.max(np.abs(F), axis=-1)
+        if np.all(err < tol):
+            break
+        dx = np.linalg.solve(jacobian(*r[1:]), -F[..., None])[..., 0]
+        dx = np.where(np.isfinite(dx), dx, 0.0)
+        big = np.max(np.abs(dx), axis=-1, keepdims=True)
+        dx = dx * np.minimum(1.0, 1.0 / np.maximum(big, 1e-300))               # scaled: keeps the direction
+        dx = np.where((err >= tol)[..., None], dx, 0.0)
+        f0 = np.linalg.norm(F, axis=-1)
+        lam = np.ones(err.shape)
+        for _ in range(40):
+            r = residual(x + lam[..., None] * dx)
+            worse = ~(np.linalg.norm(r[0], axis=-1) < f0) & (err >= tol)
+            if not worse.any():
+                break
+            lam = np.where(worse, 0.5 * lam, lam)
+        x = x + lam[..., None] * dx
+    return x, r
+
+
 @dataclass
 class Species:
     name: str
@@ -69,7 +98,10 @@ class Database:
         """
         T = temperature_c + 273.15
         text = Path(path).read_text(errors="replace")
-        block = re.search(r"^SOLUTION_SPECIES\s*$(.*?)^PHASES\s*$", text, re.M | re.S).group(1)
+        block = re.search(r"^SOLUTION_SPECIES\s*$(.*?)^PHASES\s*$", text, re.M | re.S)
+        if block is None:
+            missing = "PHASES" if re.search(r"^SOLUTION_SPECIES\s*$", text, re.M) else "SOLUTION_SPECIES"
+            raise ValueError(f"{path} has no {missing} section: not a complete PHREEQC database")
         allowed = set(MASTERS) | {"H2O"}
         found: dict[str, Species] = {}
         cur = None
@@ -84,7 +116,7 @@ class Database:
             elif c.get("identity") and c["gamma"] is not None:
                 master_gamma[c["name"]] = c["gamma"]
 
-        for raw in block.splitlines():
+        for raw in block.group(1).splitlines():
             line = raw.split("#")[0].rstrip()
             if not line.strip():
                 continue
@@ -227,12 +259,17 @@ class Speciation:
             I = 0.5 * (mH + mOH)
         return mH - mOH
 
-    def solve(self, zn, mn, s=None, h_excess=0.0, x0=None, tol=1e-12, max_iter=200, charge0=None):
+    def solve(self, zn, mn, s=None, h_excess=0.0, x0=None, tol=1e-12, max_iter=20, charge0=None):
         """Totals (arrays, mol/kgw) -> dict(pH, I, aw, molality (..., n_species), x = log10 master activities).
 
-        s defaults to zn + mn (the sulfate salts). h_excess (mol/kgw) is acid added as H+ with its sulfate
-        counted in s. charge0 is the conserved charge of the starting water (PHREEQC's convention); by
-        default the pure-water-at-pH-7 value, so results match PHREEQC's add_solution_simple.
+        s defaults to zn + mn (the sulfate salts). h_excess (mol/kgw) is H+ added without an anion (0 for
+        sulfuric acid whose sulfate is counted in s; negative for base). charge0 is the conserved charge of
+        the starting water (PHREEQC's convention); by default the pure-water-at-pH-7 value, so results match
+        PHREEQC's add_solution_simple.
+
+        The ionic strength I is the first root of I = 0.5 sum z^2 m(I) from low I (a scan, then bisection);
+        around it the water activity is iterated, at most max_iter times. converged: the balances, I and the
+        water activity all agree with the returned state.
         """
         zn = np.atleast_1d(np.asarray(zn, float))
         mn = np.broadcast_to(np.asarray(mn, float), zn.shape)
@@ -240,170 +277,75 @@ class Speciation:
         q0 = self.initial_water_charge() if charge0 is None else charge0
         q = q0 + np.broadcast_to(np.asarray(h_excess, float), zn.shape)
         n = zn.shape
+        tot = np.maximum(np.stack([zn, mn, s], axis=-1), 1e-30)                 # an absent element: a trace amount
         if x0 is None:
-            x = np.stack([np.full(n, -6.0), np.log10(np.maximum(zn, 1e-300)) - 0.3,
-                          np.log10(np.maximum(mn, 1e-300)) - 0.3,
-                          np.log10(np.maximum(s, 1e-300)) - 0.3], axis=-1)
+            acid = np.maximum(q + 2.0 * (s - zn - mn), 0.0)
+            x = np.concatenate([np.log10(acid + 1e-4)[..., None], np.log10(tot) - 0.3], axis=-1)
         else:
             x = np.array(x0, float)
-        I = np.minimum(2.0 * (zn + mn + s), 0.1) + 1e-7
         aw = np.ones(n)
-        E = np.stack([self.e_zn, self.e_mn, self.e_s, self.z], axis=0)          # (4, ns)
-        tot = np.stack([zn, mn, s], axis=-1)
+        E = np.stack([self.e_zn, self.e_mn, self.e_s], axis=0)                  # (3, ns)
         absz = np.abs(self.z)
 
-        def residual(x, lg, aw):
-            m = 10.0 ** np.clip(self.logk + x @ self.nu.T + self.nu_w * np.log10(aw)[..., None] - lg, -300.0, 300.0)
-            bal = m @ E[:3].T
-            qs = m @ self.z - q
-            zsum = m @ absz
-            F = np.concatenate([np.log10(bal) - np.log10(tot), (qs / zsum)[..., None]], axis=-1)
-            return F, m, bal, qs, zsum
+        def molality(x, lg):
+            return 10.0 ** np.clip(self.logk + x @ self.nu.T + self.nu_w * np.log10(aw)[..., None] - lg, -300.0, 300.0)
 
-        def inner(x, lg, aw, active):
-            """Newton with backtracking at fixed gamma and a_w, on the nodes in `active`."""
-            for _ in range(60):
-                F, m, bal, qs, zsum = residual(x, lg, aw)
-                conv = np.max(np.abs(F), axis=-1) < 1e-13
-                act = active & ~conv
-                if not act.any():
-                    break
-                dm = m[..., :, None] * self.nu * LN10
-                Jb = np.einsum("es,...sk->...ek", E[:3], dm) / (bal[..., :, None] * LN10)
-                dq = np.einsum("s,...sk->...k", self.z, dm)
-                dz = np.einsum("s,...sk->...k", absz, dm)
-                Jq = (dq * zsum[..., None] - qs[..., None] * dz) / (zsum ** 2)[..., None]
-                J = np.concatenate([Jb, Jq[..., None, :]], axis=-2)
-                J = np.where(np.isfinite(J), J, 0.0) + 1e-14 * np.eye(4)
-                dx = np.linalg.solve(J, -np.where(np.isfinite(F), F, 0.0)[..., None])[..., 0]
-                dx = np.where(act[..., None] & np.isfinite(dx), dx, 0.0)
-                big = np.max(np.abs(dx), axis=-1, keepdims=True)
-                dx = dx * np.minimum(1.0, 1.0 / np.maximum(big, 1e-300))   # scale, don't clip: keep the direction
-                f0 = np.linalg.norm(F, axis=-1)
-                lam = np.ones(n)
-                for _ in range(30):
-                    F1 = residual(x + lam[..., None] * dx, lg, aw)[0]
-                    worse = act & ~(np.linalg.norm(F1, axis=-1) < f0)
-                    if not worse.any():
-                        break
-                    lam = np.where(worse, 0.5 * lam, lam)
-                x = x + lam[..., None] * dx
-            return x
+        def balances(x, lg):
+            """The Zn, Mn and S balances and the electroneutrality, and what their derivatives need."""
+            m = molality(x, lg)
+            bal, qs, zsum = m @ E.T, m @ self.z - q, m @ absz
+            return np.concatenate([np.log10(bal) - np.log10(tot), (qs / zsum)[..., None]], axis=-1), m, bal, qs, zsum
 
-        def g_of(lnI, x):
-            """ln I_new - ln I for given ln I (inner solve warm-started from x)."""
-            I_ = np.exp(lnI)
-            lg = self._log_gamma(I_)
-            x = inner(x, lg, aw_of(I_, x, lg), np.ones(n, bool))
-            m = residual(x, lg, aw_of(I_, x, lg))[1]
-            return np.log(np.maximum(0.5 * (m @ (self.z ** 2)), 1e-300)) - lnI, x
+        def jacobian(m, bal, qs, zsum):
+            dm = m[..., :, None] * self.nu * LN10
+            Jb = np.einsum("es,...sk->...ek", E, dm) / (bal[..., :, None] * LN10)
+            dq = np.einsum("s,...sk->...k", self.z, dm)
+            dz = np.einsum("s,...sk->...k", absz, dm)
+            Jq = (dq * zsum[..., None] - qs[..., None] * dz) / (zsum ** 2)[..., None]
+            J = np.concatenate([Jb, Jq[..., None, :]], axis=-2)
+            return np.where(np.isfinite(J), J, 0.0) + 1e-14 * np.eye(4)         # solvable at any trial I
 
-        def aw_of(I_, x, lg):
-            return aw                                            # a_w is iterated in the outer loop below
+        def speciate(lnI, x):
+            """Speciation at ionic strength exp(lnI), and ln of the ionic strength it has minus lnI."""
+            lg = self._log_gamma(np.exp(lnI))
+            x = newton(lambda y: balances(y, lg), jacobian, x, tol=1e-13, max_iter=60)[0]
+            m = molality(x, lg)
+            return np.log(np.maximum(0.5 * (m @ (self.z ** 2)), 1e-300)) - lnI, x, m
 
         lo = np.log(np.maximum(1e-9, 1e-3 * (zn + mn)))
         hi = np.log(0.5 * (36.0 * (zn + mn + s)) + 1.0)
-        it = 0
-        for outer in range(8):                                   # a_w fixed point around the I root
+        for it in range(max_iter):
             # scan for the first sign change of g from low I (the branch PHREEQC reaches from pure water)
-            grid = np.linspace(0.0, 1.0, 25)
-            g_prev, x_scan = g_of(lo, x)
-            a_, b_ = lo.copy(), hi.copy()
+            g_prev, x_scan, _ = speciate(lo, x)
+            a, b = lo.copy(), hi.copy()
             found = np.zeros(n, bool)
             x_lo = x_scan.copy()
-            for t in grid[1:]:
+            for t in np.linspace(0.0, 1.0, 25)[1:]:
                 l_t = lo + t * (hi - lo)
-                g_t, x_t = g_of(l_t, x_scan)
+                g_t, x_t, _ = speciate(l_t, x_scan)
                 cross = ~found & (g_prev > 0) & (g_t <= 0)
-                a_ = np.where(cross, lo + (t - grid[1]) * (hi - lo) if False else a_, a_)
-                a_ = np.where(cross, l_t - (hi - lo) / 24.0, a_)
-                b_ = np.where(cross, l_t, b_)
+                a = np.where(cross, l_t - (hi - lo) / 24.0, a)
+                b = np.where(cross, l_t, b)
                 x_lo = np.where(cross[..., None], x_scan, x_lo)
                 found |= cross
-                g_prev, x_scan = g_t, x_t
-            # bisection on [a_, b_]
-            xb = x_lo
-            for it in range(60):
-                mid = 0.5 * (a_ + b_)
-                g_m, xb = g_of(mid, xb)
-                a_ = np.where(g_m > 0, mid, a_)
-                b_ = np.where(g_m > 0, b_, mid)
-                if np.max(b_ - a_) < 1e-13:
+                if found.all():                       # higher I: activity coefficients beyond any range
                     break
-            I = np.exp(0.5 * (a_ + b_))
-            lg = self._log_gamma(I)
-            x = inner(xb, lg, aw, np.ones(n, bool))
-            m = residual(x, lg, aw)[1]
-            aw_new = np.clip(1.0 - 0.017 * m.sum(axis=-1), 0.05, 1.0) if self.act.kind != "ideal" else np.ones(n)
-            if np.max(np.abs(aw_new - aw)) < tol:
-                aw = aw_new
+                g_prev, x_scan = g_t, x_t
+            xb = x_lo
+            for _ in range(60):                                                 # bisection on [a, b]
+                mid = 0.5 * (a + b)
+                g_m, xb, _ = speciate(mid, xb)
+                a, b = np.where(g_m > 0, mid, a), np.where(g_m > 0, b, mid)
+                if np.max(b - a) < 1e-13:
+                    break
+            lnI = 0.5 * (a + b)
+            g, x, m = speciate(lnI, xb)
+            aw_old = aw
+            aw = np.clip(1.0 - 0.017 * m.sum(axis=-1), 0.05, 1.0) if self.act.kind != "ideal" else np.ones(n)
+            if np.max(np.abs(aw - aw_old)) < tol:
                 break
-            aw = aw_new
-        done = found | (np.abs(np.log(np.maximum(0.5 * (m @ (self.z ** 2)), 1e-300)) - np.log(I)) < 1e-9)
-        lg = self._log_gamma(I)
-        log_a = self.logk + x @ self.nu.T + self.nu_w * np.log10(aw)[..., None]
-        m = 10.0 ** (log_a - lg)
-        return dict(pH=-x[..., 0], I=I, aw=aw, molality=m, x=x, iterations=it + 1, converged=done,
-                    names=[sp.name for sp in self.species])
-
-    def solve_warm(self, zn, mn, x0, I0, aw0=None, s=None, h_excess=0.0, max_iter=30, tol=1e-12, charge0=None):
-        """Warm-started solve (the previous time step's x, I and a_w): Newton on the master activities and a
-        secant iteration on ln I. Returns the same dict as solve(); falls back to solve() where it fails."""
-        zn = np.atleast_1d(np.asarray(zn, float))
-        mn = np.broadcast_to(np.asarray(mn, float), zn.shape)
-        s = zn + mn if s is None else np.broadcast_to(np.asarray(s, float), zn.shape)
-        q0 = self.initial_water_charge() if charge0 is None else charge0
-        q = q0 + np.broadcast_to(np.asarray(h_excess, float), zn.shape)
-        E = np.stack([self.e_zn, self.e_mn, self.e_s, self.z], axis=0)
-        tot = np.stack([zn, mn, s], axis=-1)
-        absz = np.abs(self.z)
-        x = np.array(x0, float)
-        aw = np.ones(zn.shape) if aw0 is None else np.array(aw0, float)
-
-        def inner(x, lg, aw):
-            for _ in range(20):
-                m = 10.0 ** np.clip(self.logk + x @ self.nu.T + self.nu_w * np.log10(aw)[..., None] - lg, -300, 300)
-                bal = m @ E[:3].T
-                qs = m @ self.z - q
-                zsum = m @ absz
-                F = np.concatenate([np.log10(bal) - np.log10(tot), (qs / zsum)[..., None]], axis=-1)
-                if np.max(np.abs(F)) < 1e-13:
-                    return x, m
-                dm = m[..., :, None] * self.nu * LN10
-                Jb = np.einsum("es,...sk->...ek", E[:3], dm) / (bal[..., :, None] * LN10)
-                dq = np.einsum("s,...sk->...k", self.z, dm)
-                dz = np.einsum("s,...sk->...k", absz, dm)
-                Jq = (dq * zsum[..., None] - qs[..., None] * dz) / (zsum ** 2)[..., None]
-                J = np.concatenate([Jb, Jq[..., None, :]], axis=-2)
-                dx = np.linalg.solve(J, -F[..., None])[..., 0]
-                big = np.max(np.abs(dx), axis=-1, keepdims=True)
-                x = x + dx * np.minimum(1.0, 1.0 / np.maximum(big, 1e-300))
-            return x, m
-
-        l1 = np.log(np.asarray(I0, float))
-        x, m = inner(x, self._log_gamma(np.exp(l1)), aw)
-        g1 = np.log(0.5 * (m @ self.z ** 2)) - l1
-        l2 = l1 + g1
-        it = 0
-        for it in range(max_iter):
-            x, m = inner(x, self._log_gamma(np.exp(l2)), aw)
-            g2 = np.log(0.5 * (m @ self.z ** 2)) - l2
-            aw = np.clip(1.0 - 0.017 * m.sum(axis=-1), 0.05, 1.0)
-            if np.max(np.abs(g2)) < tol:
-                break
-            d = np.where(np.abs(g2 - g1) > 1e-300, (l2 - l1) / (g2 - g1), 0.0)
-            l_new = np.clip(l2 - g2 * d, l2 - 1.0, l2 + 1.0)
-            l1, g1, l2 = l2, g2, l_new
-        I = np.exp(l2)
-        ok = np.abs(g2) < 1e-9
-        out = dict(pH=-x[..., 0], I=I, aw=aw, molality=m, x=x, iterations=it + 1, converged=ok,
-                   names=[sp.name for sp in self.species])
-        if not ok.all():                                            # cold-start the failures
-            bad = ~ok
-            r = self.solve(zn[bad], mn[bad], s=s[bad], charge0=charge0,
-                           h_excess=np.broadcast_to(np.asarray(h_excess, float), zn.shape)[bad])
-            for key in ("pH", "I", "aw", "x", "converged"):
-                out[key] = np.array(out[key]); out[key][bad] = r[key]
-            out["molality"] = np.array(out["molality"]); out["molality"][bad] = r["molality"]
-        return out
-
+        lg = self._log_gamma(np.exp(lnI))
+        F = balances(x, lg)[0]
+        converged = (np.max(np.abs(F), axis=-1) < 1e-9) & (np.abs(g) < 1e-9) & (np.abs(aw - aw_old) < 1e-9)
+        return dict(pH=-x[..., 0], I=np.exp(lnI), aw=aw, molality=molality(x, lg), x=x, iterations=it + 1,
+                    converged=converged, names=[sp.name for sp in self.species])

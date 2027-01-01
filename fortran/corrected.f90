@@ -11,6 +11,7 @@ module zn_corrected
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value, ieee_positive_inf, ieee_negative_inf, &
         ieee_quiet_nan
     use, intrinsic :: iso_c_binding, only: c_double
+    use, intrinsic :: iso_fortran_env, only: error_unit
     use zn_params, only: dp, params_t, read_params, M_ZMO, M_host, active_mass
     use zn_equilibria, only: eq_t, eq_init, eq_solve, eq_species, eq_sensitivity, LN10
     use bandsolver_kernel, only: band_solve, BAND_OK
@@ -1808,6 +1809,8 @@ contains
 
         call read_params(nml_unit, p, file)
         out_file = file
+        if (abs(p%T - 298.15_dp) > 5) write(error_unit, '(A,F0.2,A)') &
+            'warning: T = ', p%T, ' K changes RT/F only; the equilibrium constants stay at 25 C'
         call setup(data_dir)
         call parse_protocol(trim(p%steps), steps, nsteps)
         allocate(state(N,nc), new(N,nc), prog(N,nc), redo(N,nc), xprev(N,nc))

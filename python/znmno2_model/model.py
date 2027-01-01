@@ -23,6 +23,7 @@ logarithm is below the round-off of the sums it appears in.
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -143,6 +144,8 @@ class Model:
         over = read_logk_file(p.logk_file) if p.logk_file else None
         self.eq = Equilibria(over, database=p.equilibria_db)
         self.f = p.F / (p.R * p.T)
+        if abs(p.T - 298.15) > 5.0:
+            warnings.warn(f"T = {p.T:.2f} K changes RT/F only; the equilibrium constants stay at 25 C", stacklevel=2)
         m = self.mesh
         self.cath = m.cath
         # molar volumes [cm3/mol] and the fixed solid volume of the cathode (inert + host)

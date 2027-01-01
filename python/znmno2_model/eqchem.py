@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .speciation import MASTERS, Activity, Database, Speciation, herrmann_2023
+from .speciation import MASTERS, Activity, Database, Speciation, herrmann_2023, newton
 
 LN10 = np.log(10.0)
 
@@ -124,27 +124,8 @@ class Equilibria:
         T = np.array(T, float)
         T[..., 1:] = np.maximum(T[..., 1:], 1e-30)                    # an absent element: a trace amount
         x = self.initial_guess(T) if x0 is None else np.array(x0, float)
-        F, m, bal, d = self._residual(x, T)
-        for _ in range(max_iter):
-            err = np.max(np.abs(F), axis=-1)
-            if np.all(err < tol):
-                return x
-            J = self._jacobian(m, bal, d, T)
-            dx = np.linalg.solve(J, -F[..., None])[..., 0]
-            dx = np.where(np.isfinite(dx), dx, 0.0)
-            big = np.max(np.abs(dx), axis=-1, keepdims=True)
-            dx = dx * np.minimum(1.0, 1.0 / np.maximum(big, 1e-300))
-            dx = np.where((err >= tol)[..., None], dx, 0.0)
-            f0 = np.linalg.norm(F, axis=-1)
-            lam = np.ones(err.shape)
-            for _ in range(40):
-                F1, m1, bal1, d1 = self._residual(x + lam[..., None] * dx, T)
-                worse = ~(np.linalg.norm(F1, axis=-1) < f0) & (err >= tol)
-                if not worse.any():
-                    break
-                lam = np.where(worse, 0.5 * lam, lam)
-            x = x + lam[..., None] * dx
-            F, m, bal, d = F1, m1, bal1, d1
+        x, (F, *_) = newton(lambda y: self._residual(y, T), lambda m, bal, d: self._jacobian(m, bal, d, T), x,
+                            tol=tol, max_iter=max_iter)
         bad = ~(np.max(np.abs(F), axis=-1) < 1e-10)
         if not bad.any():
             return x

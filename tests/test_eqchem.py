@@ -24,10 +24,6 @@ def test_matches_general_solver():
     ref = Speciation(herrmann_2023(), Activity(kind="ideal"))
     q = T[:, 0] + 2 * T[:, 1] + 2 * T[:, 2] - 2 * T[:, 3]          # charge of the totals
     r = ref.solve(T[:, 1], T[:, 2], s=T[:, 3], h_excess=q, charge0=0.0)
-    # speciation.py's root search picks the wrong branch with acid added (validated for salts only):
-    # compare the salt and base rows here; the acid rows are checked by closure in test_balances_closed
-    keep = T[:, 0] <= 0.0
-    T, x, r = T[keep], x[keep], {k: (v[keep] if isinstance(v, np.ndarray) else v) for k, v in r.items()}
     assert np.all(r["converged"])
     np.testing.assert_allclose(-x[:, 0], r["pH"], atol=1e-9)
     m = eq.species(x)
@@ -128,3 +124,43 @@ def test_spline_tables():
     assert zk.shape == mk.shape == (153,) and c.shape == (149, 149) and t.shape == (51,) and oc.shape == (50, 4)
     assert all(a.dtype == np.float32 for a in (zk, mk, c, t, oc))
     assert t[0] == 0 and t[-1] == 1 and oc[0, 3] == 1.0
+
+
+@pytest.mark.parametrize("zn,mn", [(0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (1e-6, 0.0), (0.5, 0.1)])
+def test_general_solver_from_any_composition(zn, mn):
+    """Without zinc or manganese it returned its starting guess, pH 6.0, as converged; the last one did not converge."""
+    r = Speciation(herrmann_2023(), Activity(kind="ideal")).solve([zn], [mn], charge0=0.0)
+    x = Equilibria().solve(np.array([[0.0, zn, mn, zn + mn]]))
+    assert r["converged"].all()
+    assert r["pH"][0] == pytest.approx(-x[0, 0], abs=1e-9)
+    if zn == mn == 0.0:
+        assert r["pH"][0] == pytest.approx(7.0, abs=1e-6)
+
+
+def test_general_solver_reports_an_unfinished_water_activity():
+    """converged covered only the ionic strength: one pass leaves the water activity at its starting value's answer."""
+    sp = Speciation(herrmann_2023(), Activity())
+    assert not sp.solve([2.0], [0.1], max_iter=1)["converged"][0]
+    assert sp.solve([2.0], [0.1])["converged"][0]
+
+
+@pytest.mark.parametrize("text,missing", [("SOLUTION_SPECIES\nH2O = OH- + H+\n\tlog_k\t-14.0\n", "PHASES"),
+                                          ("PHASES\n", "SOLUTION_SPECIES"), ("", "SOLUTION_SPECIES")])
+def test_an_incomplete_phreeqc_file_is_named(text, missing, tmp_path):
+    db = tmp_path / "db.dat"
+    db.write_text(text)
+    with pytest.raises(ValueError, match=f"has no {missing} section"):
+        Equilibria(database=str(db))
+
+
+def test_a_temperature_far_from_25_C_warns():
+    """T changes RT/F only; the constants are for 25 C."""
+    import warnings
+
+    from znmno2_model.model import Model
+    from znmno2_model.params import Params
+    with pytest.warns(UserWarning, match="equilibrium constants stay at 25 C"):
+        Model(Params(T=333.15))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Model(Params(T=296.0))

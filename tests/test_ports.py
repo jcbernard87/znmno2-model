@@ -224,10 +224,13 @@ def test_faithful_fortran_equals_cpp(line, tmp_path):
     assert _faithful("fortran", line, values, tmp_path) == _faithful("cpp", line, values, tmp_path)
 
 
-# SHA-256 of the whole output of each line with the inputs above, on Linux x86-64 (GCC 14, as in CI; other
-# platforms round exp and log differently). Before recording a new value, run the tests with ZNMNO2_ORACLE: they compare
-# the programs with the original programs' outputs.
-FAITHFUL_SHA256 = {"charge": "", "phcell": ""}
+# SHA-256 of the whole output of each line with the inputs above, on Linux x86-64 (GCC 14, as in CI), one for each C
+# library whose exp and log round differently: Ubuntu 24.04's and Ubuntu 26.04's. Before recording a new value, run the
+# tests with ZNMNO2_ORACLE: they compare the programs with the original programs' outputs.
+FAITHFUL_SHA256 = {"charge": ("9c5c1bf9114732739f1064df3869a9eef2791b28b427ac814efb09692a3b58d1",
+                              "9b966718f67df04040b8a7bee5ada6a9c7d3932b7803b56ff6255c221d6e5a57"),
+                   "phcell": ("63d8354d2069b355274175b4d7ff2b65c63786e6dd23bc3ba14c274182614490",
+                              "8e485875a791cc8fb26f363dbbd557d0f782612df18183e67cb979c3aae4c4be")}
 
 
 @pytest.mark.skipif(platform.system() != "Linux" or platform.machine() != "x86_64", reason="recorded on Linux x86-64")
@@ -237,7 +240,7 @@ def test_faithful_output_is_unchanged(lang, line, tmp_path):
     """The public check of the byte-for-byte ports: a change of any output byte fails here."""
     rows = _faithful(lang, line, CHARGE if line == "charge" else PHCELL, tmp_path)
     digest = hashlib.sha256("\n".join(rows).encode()).hexdigest()
-    assert digest == FAITHFUL_SHA256[line], f"{line} {lang}: {digest}, {len(rows)} lines, the last: {rows[-1]}"
+    assert digest in FAITHFUL_SHA256[line], f"{line} {lang}: {digest}, {len(rows)} lines, the last: {rows[-1]}"
 
 
 @pytest.mark.parametrize("line", ["charge", "phcell"])

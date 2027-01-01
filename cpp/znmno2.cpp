@@ -184,51 +184,84 @@ std::string lower(std::string s) {
     return s;
 }
 
-// Minimal Fortran-namelist reader: &group name = value, ... / ; '!' comments; d exponents.
-// Returns {group: {name: raw value}} with lower-case names; quotes are removed from strings.
+// The file's text without its '!' comments (a '!' inside quotes is text).
+std::string read_text(const std::string& path) {
+    std::ifstream in(path);
+    if (!in) throw std::runtime_error("input file not found: " + path);
+    std::string out;
+    char quote = 0;
+    bool comment = false;
+    for (char ch; in.get(ch);) {
+        if (comment) comment = ch != '\n';
+        else if (quote) { if (ch == quote) quote = 0; }
+        else if (ch == '\'' || ch == '"') quote = ch;
+        else if (ch == '!') comment = true;
+        if (!comment) out += ch;
+    }
+    return out;
+}
+
+// A whole word as a finite number: std::stoi and std::stod alone would read 50.7 as 50, and accept 0.4x and nan.
+double number(const std::string& name, std::string val, bool integer) {
+    if (!integer) {
+        std::replace(val.begin(), val.end(), 'd', 'e');
+        std::replace(val.begin(), val.end(), 'D', 'e');
+    }
+    std::size_t used = 0;
+    double x = 0.0;
+    try { x = integer ? std::stoi(val, &used) : std::stod(val, &used); } catch (const std::logic_error&) { used = 0; }
+    if (used == 0 || used != val.size() || !std::isfinite(x))
+        throw std::runtime_error("'" + name + "' must be " + (integer ? "an integer" : "a finite number") + ", got " + val);
+    return x;
+}
+
+bool quoted(const std::string& val) { return val.front() == '\'' || val.front() == '"'; }
+
+// Fortran-namelist reader: &group name = value, ... / ; '!' comments; d exponents. Anything else is an error.
+// Returns {group: {name: value}} with lower-case names; strings keep their quotes.
 using Namelist = std::map<std::string, std::map<std::string, std::string>>;
 
 Namelist read_namelist(const std::string& path) {
-    std::ifstream in(path);
-    if (!in) throw std::runtime_error("input file not found: " + path);
-    std::string text, line;
-    while (std::getline(in, line)) {
-        std::string out;
-        char quote = 0;
-        for (char ch : line) {
-            if (quote) { if (ch == quote) quote = 0; }
-            else if (ch == '\'' || ch == '"') quote = ch;
-            else if (ch == '!') break;
-            out += ch;
-        }
-        text += out + "\n";
-    }
+    const std::string text = read_text(path);
+    const std::regex group(R"(\s*&(\w*)((?:'[^']*'|"[^"]*"|[^&/'"])*)(/?))");   // a '/' inside quotes is text
+    const std::regex entry(R"([\s,]*(\w+)\s*=\s*('[^']*'|"[^"]*"|[^\s,='"]+)(?=[\s,]|$))");
+    const auto here = std::regex_constants::match_continuous;
+    auto rest = [](std::string::const_iterator from, const std::string& s) {  // what is left of s, on one line
+        const std::string left(from, s.cend());
+        const auto i = left.find_first_not_of(" ,\t\r\n");
+        return i == std::string::npos ? std::string() : left.substr(i, left.find_first_of("\r\n", i) - i);
+    };
     Namelist nl;
-    const std::regex group(R"(&(\w+)((?:'[^']*'|"[^"]*"|[^/'"])*)/)");
-    const std::regex entry(R"((\w+)\s*=\s*('[^']*'|"[^"]*"|[^,\s/]+))");
-    for (std::sregex_iterator g(text.begin(), text.end(), group), end; g != end; ++g) {
-        const std::string gname = lower((*g)[1]);
-        const std::string body = (*g)[2];
+    auto at = text.cbegin();
+    for (std::smatch g; std::regex_search(at, text.cend(), g, group, here); at = g[0].second) {
+        const std::string gname = lower(g[1]), body = g[2];
         if (nl.count(gname)) throw std::runtime_error("namelist group &" + gname + " appears twice");
+        if (g[3].length() == 0) throw std::runtime_error("namelist group &" + gname + " has no closing /");
         auto& entries = nl[gname];
-        for (std::sregex_iterator e(body.begin(), body.end(), entry); e != end; ++e) {
-            std::string val = (*e)[2];
-            if (!val.empty() && (val.front() == '\'' || val.front() == '"')) val = val.substr(1, val.size() - 2);
-            entries[lower((*e)[1])] = val;
+        std::string last = "&" + gname;
+        auto from = body.cbegin();
+        for (std::smatch e; std::regex_search(from, body.cend(), e, entry, here); from = e[0].second) {
+            last = lower(e[1]);
+            if (!entries.emplace(last, e[2].str()).second)
+                throw std::runtime_error("'" + last + "' appears twice in &" + gname);
         }
+        if (!rest(from, body).empty())
+            throw std::runtime_error("&" + gname + ": expected name = value after " + last + ", got " + rest(from, body));
     }
+    if (!rest(at, text).empty()) throw std::runtime_error("text outside a namelist group: " + rest(at, text));
     return nl;
 }
 
-double to_real(std::string v) {
-    std::replace(v.begin(), v.end(), 'd', 'e');
-    std::replace(v.begin(), v.end(), 'D', 'e');
-    return std::stod(v);
+std::string unquote(const std::string& name, const std::string& val) {
+    if (!quoted(val)) throw std::runtime_error("'" + name + "' must be a quoted string, got " + val);
+    return val.substr(1, val.size() - 2);
 }
 
-bool to_bool(const std::string& v) {
-    const std::string s = lower(v);
-    return s == ".true." || s == "t" || s == ".t." || s == "true";
+bool to_bool(const std::string& name, const std::string& val) {
+    const std::string s = lower(val);
+    if (s == ".true." || s == "t" || s == ".t." || s == "true") return true;
+    if (s == ".false." || s == "f" || s == ".f." || s == "false") return false;
+    throw std::runtime_error("'" + name + "' must be .true. or .false., got " + val);
 }
 
 // ============================== gfortran list-directed output ==============================
@@ -2744,14 +2777,14 @@ std::vector<Step> parse_protocol(const std::string& text, const Params& p) {
             die("unknown step type '" + word + "' (expected cc, cv or rest)");
         st.Vmin = p.V_min; st.Vmax = p.V_max;
         bool has_i = false, has_v = false;
+        std::set<std::string> keys;
         while (ws >> word) {
             const auto eqp = word.find('=');
             if (eqp == std::string::npos) die("expected key=value, got '" + word + "'");
             const std::string key = lower(word.substr(0, eqp));
-            std::string v = word.substr(eqp + 1);
-            std::replace(v.begin(), v.end(), 'd', 'e');
-            std::replace(v.begin(), v.end(), 'D', 'e');
-            const double val = std::stod(v);
+            if (!keys.insert(key).second) die(key + " appears twice in a step");
+            double val = 0.0;
+            try { val = number(key, word.substr(eqp + 1), false); } catch (...) { die("bad number '" + word.substr(eqp + 1) + "'"); }
             const std::string kk = st.kind + ":" + key;
             if (kk == "cc:i") { st.I = val; has_i = true; }
             else if (kk == "cc:t" || kk == "cv:t" || kk == "rest:t") st.t = val;
@@ -3071,10 +3104,10 @@ std::string run_corrected(const Namelist& nl, const std::string& data_dir, std::
             if (g == "output" && k == "file") continue;
             auto gi = fields.group.find(k);
             if (gi == fields.group.end() || gi->second != g) die("unknown name '" + k + "' in &" + g);
-            if (fields.reals.count(k)) *fields.reals[k] = to_real(v);
-            else if (fields.ints.count(k)) *fields.ints[k] = std::stoi(v);
-            else if (fields.bools.count(k)) *fields.bools[k] = to_bool(v);
-            else *fields.strs[k] = v;
+            if (fields.reals.count(k)) *fields.reals[k] = number(k, v, false);
+            else if (fields.ints.count(k)) *fields.ints[k] = static_cast<int>(number(k, v, true));
+            else if (fields.bools.count(k)) *fields.bools[k] = to_bool(k, v);
+            else *fields.strs[k] = unquote(k, v);
         }
     }
     check_choice("ph_mode", m.p.ph_mode, {"speciation", "zhs_equilibrium", "fixed", "spline"});
@@ -3112,6 +3145,7 @@ std::string run_faithful(bool ph, const Namelist& nl, const std::string& data_di
             {"rxnk_5", &f.rxnk_5}, {"fraction_kmno2", &f.fraction_kmno2}};
         for (const auto& [k, v] : it->second) {
             if (!vals.count(k)) throw std::runtime_error("unknown name in &faithful: " + k);
+            number(k, v, false);                             // checks the word
             std::string s = v;
             std::replace(s.begin(), s.end(), 'd', 'e');
             std::replace(s.begin(), s.end(), 'D', 'e');
@@ -3141,7 +3175,7 @@ int main(int argc, char** argv) {
             auto gi = nl.find(g);
             if (gi == nl.end()) return def;
             auto ki = gi->second.find(k);
-            return ki == gi->second.end() ? def : ki->second;
+            return ki == gi->second.end() ? def : unquote(k, ki->second);
         };
         const std::string mode = get("run", "mode", "corrected");
         const std::string data_dir = get("run", "data_dir", "python/znmno2_model/data");

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Strict input files** (all three implementations): a typing mistake in the input file is now an error. Before, an integer setting with a fraction was cut (`n_cath = 50.7` ran with 50; Fortran rejected it), a group without its closing `/` was skipped and left its settings at their defaults, and extra values, repeated names, NaN and infinity were accepted. Text outside the groups, and repeated keys and NaN in `steps`, are errors too. In Python, a quoted logical (`R1_on = 'false'`) switched the option on. Files that the three programs read alike are read as before.
+
 ## 0.4.0 (2026-11-10)
 
 - **bandsolver 0.1.3** (CMake fetch, CI, README): its Fortran small-block solve is faster and bit-identical, so the output is unchanged. CI runs on macOS 15 (GitHub retired its macOS 14 runners on 2 November 2026).

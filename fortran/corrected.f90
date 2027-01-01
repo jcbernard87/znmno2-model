@@ -1450,7 +1450,7 @@ contains
         type(step_t), allocatable, intent(out) :: steps(:)
         integer, intent(out) :: nsteps
         type(step_t) :: tmp(200), st
-        character(len=512) :: rest, part, word, key
+        character(len=512) :: rest, part, word, key, given     ! given: the step's keys so far, between blanks
         real(dp) :: val
         integer :: sc, sp, eqp, n
         logical :: has_i, has_v
@@ -1474,7 +1474,7 @@ contains
                 st%kind = trim(word)
                 if (word /= 'cc' .and. word /= 'cv' .and. word /= 'rest') &
                     call die('unknown step type '''//trim(word)//''' (expected cc, cv or rest)')
-                has_i = .false.; has_v = .false.
+                has_i = .false.; has_v = .false.; given = ' '
                 st%Vmin = p%V_min; st%Vmax = p%V_max
                 do while (len_trim(part) > 0)
                     sp = index(part, ' ')
@@ -1485,6 +1485,8 @@ contains
                     key = word(1:eqp-1)
                     call lower(key)
                     call read_real(word(eqp+1:), val)
+                    if (index(given, ' '//trim(key)//' ') > 0) call die(trim(key)//' appears twice in a step')
+                    given = trim(given)//' '//key
                     select case (trim(st%kind)//':'//trim(key))
                     case ('cc:i'); st%I = val; has_i = .true.
                     case ('cc:t', 'cv:t', 'rest:t'); st%t = val
@@ -1519,8 +1521,10 @@ contains
             do i = 1, len_trim(buf)
                 if (buf(i:i) == 'd' .or. buf(i:i) == 'D') buf(i:i) = 'e'
             end do
+            v = 0
             read(buf, *, iostat=ios) v
-            if (ios /= 0) call die('bad number '''//trim(s)//'''')
+            if (ios /= 0 .or. verify(trim(buf), '+-.0123456789eE') /= 0 .or. .not. ieee_is_finite(v)) &
+                call die('bad number '''//trim(s)//'''')
         end subroutine read_real
     end subroutine parse_protocol
 

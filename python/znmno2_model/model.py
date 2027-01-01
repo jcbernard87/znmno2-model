@@ -1,4 +1,4 @@
-"""Corrected model: finite volumes, implicit chemistry, Newton (plan: Phase 2 spec and option matrix).
+"""Corrected model: finite volumes, implicit chemistry, Newton (docs/model.md).
 
 Unknowns per cell (column):
     0 phi1    solid potential [V] (cathode; 0 elsewhere)
@@ -360,6 +360,17 @@ class Model:
         th, _ = theta_pair(x[c, TH])
         return p.k_transfer * x[c, NH] * sigmoid((th - self.theta_t) / W_TRANSFER)
 
+    def _transfer_terms(self, x, R):
+        """Add the transfer's terms to the sources R."""
+        p, c = self.p, self.cath
+        # host -> ZMO: dn_h/dt = -r, dn_ZMO/dt = +r; the host keeps the Zn the transfer leaves behind:
+        # n_h dz dtheta/dt = (insertion) + (z(theta) - z_ZMO) r
+        rt = self.transfer(x)
+        z_th = p.zmin + sigmoid(x[c, TH]) * (p.zmax - p.zmin)
+        R[c, NH] += rt
+        R[c, ZM] -= rt
+        R[c, TH] -= (z_th - p.z_ZMO) * rt
+
     def _czn(self, x, free, j):
         """The Zn2+ concentration [mol/L] of cell j in the anode kinetics (options basis)."""
         return free[j, 1] if self.p.basis == "free" else x[j, ZN] * 1e3
@@ -476,13 +487,7 @@ class Model:
         for k, rk in rates.items():
             R[c, k] = -rk
         if p.zmc_transfer:
-            # host -> ZMO: dn_h/dt = -r, dn_ZMO/dt = +r; the host keeps the Zn the transfer leaves behind:
-            # n_h dz dtheta/dt = (insertion) + (z(theta) - z_ZMO) r
-            rt = self.transfer(x)
-            z_th = p.zmin + sigmoid(x[c, TH]) * (p.zmax - p.zmin)
-            R[c, NH] += rt
-            R[c, ZM] -= rt
-            R[c, TH] -= (z_th - p.z_ZMO) * rt
+            self._transfer_terms(x, R)
         if p.zhs == "equilibrium":                       # n_ZHS >= 0, w <= 1, n_ZHS (1 - w) = 0 (Fischer-Burmeister)
             a, b = x[c, ZH] / FB_REF, 1.0 - self.zhs_w(free)
             R[c, ZH] = a + b - np.sqrt(a * a + b * b + 1e-20)
@@ -514,64 +519,79 @@ class Model:
     def transport(self, x, jacobian=False):
         """Face fluxes between neighbouring cells (n, N): outflow east minus inflow west.
         With jacobian=True also returns the blocks (A, B, D) of their derivatives."""
+        n = self.mesh.n
+        R = np.zeros((n, N))
+        blocks = [np.zeros((n, N, N)) for _ in range(3)] if jacobian else None
+        eps, G, dhalf = self._face_geometry(x)
+        flows = self._ion_flows if self.p.transport == "ions" else self._quasi_particle_flows
+        flows(x, G, dhalf, R, blocks)
+        self._solid_current(x, eps, R, blocks)
+        return (R, *blocks) if jacobian else R
+
+    def _porosity_terms(self, dL, dR, flow, G, dhalf):
+        """Add the derivatives of a flow through its face conductance: the solids change the porosity."""
+        for s_ in self.vol_solids:
+            dL[:, s_] += -flow * G * dhalf[:-1] * (-self.V[s_])
+            dR[:, s_] += -flow * G * dhalf[1:] * (-self.V[s_])
+
+    # each of these adds its flows to R and, if `blocks` is given, their derivatives to (A, B, D)
+    def _ion_flows(self, x, G, dhalf, R, blocks):
+        """transport = 'ions': each total moves as its bare ion."""
+        n = self.mesh.n
+        dphi = x[1:, P2] - x[:-1, P2]
+        for k in self.transported:
+            zf = CHARGE[k] * self.f
+            a = zf * dphi
+            Bp, Bm = bernoulli(a), bernoulli(-a)
+            flow = self.D[k] * G * (Bp * x[:-1, k] - Bm * x[1:, k])
+            R[:-1, k] += flow
+            R[1:, k] -= flow
+            if blocks:
+                dL = np.zeros((n - 1, N)); dR = np.zeros((n - 1, N))
+                dL[:, k] = self.D[k] * G * Bp
+                dR[:, k] = -self.D[k] * G * Bm
+                dfa = self.D[k] * G * (dbernoulli(a) * x[:-1, k] + dbernoulli(-a) * x[1:, k]) * zf
+                dR[:, P2], dL[:, P2] = dfa, -dfa
+                self._porosity_terms(dL, dR, flow, G, dhalf)
+                self._add_face(*blocks, k, dL, dR)
+
+    def _quasi_particle_flows(self, x, G, dhalf, R, blocks):
+        """transport = 'quasi': the flow of every species, summed per total."""
+        n = self.mesh.n
+        dphi = x[1:, P2] - x[:-1, P2]
+        lx, T = self._lx(x)
+        cs = self.eq.species(lx) * 1e-3                                # species [mol/cm3] (n, ns)
+        nu = self.eq.nu                                                # (ns, 4)
+        z = self.eq.z
+        a = (z[None, :] * self.f) * dphi[:, None]                      # (n-1, ns)
+        Bp, Bm = bernoulli(a), bernoulli(-a)
+        fl = self.D_sp * G[:, None] * (Bp * cs[:-1] - Bm * cs[1:])     # species flows (n-1, ns)
+        if blocks:
+            S = self.eq.sensitivity(lx, T)                             # d log10 free / d T [L/mol]
+            dc = cs[:, :, None] * LN10 * np.einsum("sm,nmk->nsk", nu, S) * 1e3   # d c_s / d total (n, ns, 4)
+            dfa = self.D_sp * G[:, None] * (dbernoulli(a) * cs[:-1] + dbernoulli(-a) * cs[1:]) * z * self.f
+        for q, k in enumerate(TOT_COLS):
+            if k not in self.transported:
+                continue
+            flow = fl @ nu[:, q]
+            R[:-1, k] += flow
+            R[1:, k] -= flow
+            if blocks:
+                dL = np.zeros((n - 1, N)); dR = np.zeros((n - 1, N))
+                wL = self.D_sp * G[:, None] * Bp * nu[:, q]            # d flow / d c_s(L)
+                wR = -self.D_sp * G[:, None] * Bm * nu[:, q]
+                for qq, kk in enumerate(TOT_COLS):
+                    dL[:, kk] = np.sum(wL * dc[:-1, :, qq], axis=1)
+                    dR[:, kk] = np.sum(wR * dc[1:, :, qq], axis=1)
+                d = dfa @ nu[:, q]
+                dR[:, P2], dL[:, P2] = d, -d
+                self._porosity_terms(dL, dR, flow, G, dhalf)
+                self._add_face(*blocks, k, dL, dR)
+
+    def _solid_current(self, x, eps, R, blocks):
+        """The electronic current (cathode faces only)."""
         p, m = self.p, self.mesh
         n = m.n
-        R = np.zeros((n, N))
-        A = np.zeros((n, N, N)); B = np.zeros((n, N, N)); D = np.zeros((n, N, N))
-        eps, G, dhalf = self._face_geometry(x)
-        dphi = x[1:, P2] - x[:-1, P2]
-
-        def solid_terms(dL, dR, flow, Gf):
-            for s_ in self.vol_solids:
-                dL[:, s_] += -flow * Gf * dhalf[:-1] * (-self.V[s_])
-                dR[:, s_] += -flow * Gf * dhalf[1:] * (-self.V[s_])
-
-        if p.transport == "ions":
-            for k in self.transported:
-                zf = CHARGE[k] * self.f
-                a = zf * dphi
-                Bp, Bm = bernoulli(a), bernoulli(-a)
-                flow = self.D[k] * G * (Bp * x[:-1, k] - Bm * x[1:, k])
-                R[:-1, k] += flow
-                R[1:, k] -= flow
-                if jacobian:
-                    dL = np.zeros((n - 1, N)); dR = np.zeros((n - 1, N))
-                    dL[:, k] = self.D[k] * G * Bp
-                    dR[:, k] = -self.D[k] * G * Bm
-                    dfa = self.D[k] * G * (dbernoulli(a) * x[:-1, k] + dbernoulli(-a) * x[1:, k]) * zf
-                    dR[:, P2], dL[:, P2] = dfa, -dfa
-                    solid_terms(dL, dR, flow, G)
-                    self._add_face(A, B, D, k, dL, dR)
-        else:                                            # quasi-particles: each species' flux, summed per total
-            lx, T = self._lx(x)
-            cs = self.eq.species(lx) * 1e-3                                # species [mol/cm3] (n, ns)
-            nu = self.eq.nu                                                # (ns, 4)
-            z = self.eq.z
-            a = (z[None, :] * self.f) * dphi[:, None]                      # (n-1, ns)
-            Bp, Bm = bernoulli(a), bernoulli(-a)
-            fl = self.D_sp * G[:, None] * (Bp * cs[:-1] - Bm * cs[1:])     # species flows (n-1, ns)
-            if jacobian:
-                S = self.eq.sensitivity(lx, T)                             # d log10 free / d T [L/mol]
-                dc = cs[:, :, None] * LN10 * np.einsum("sm,nmk->nsk", nu, S) * 1e3   # d c_s / d total (n, ns, 4)
-                dfa = self.D_sp * G[:, None] * (dbernoulli(a) * cs[:-1] + dbernoulli(-a) * cs[1:]) * z * self.f
-            for q, k in enumerate(TOT_COLS):
-                if k not in self.transported:
-                    continue
-                flow = fl @ nu[:, q]
-                R[:-1, k] += flow
-                R[1:, k] -= flow
-                if jacobian:
-                    dL = np.zeros((n - 1, N)); dR = np.zeros((n - 1, N))
-                    wL = self.D_sp * G[:, None] * Bp * nu[:, q]            # d flow / d c_s(L)
-                    wR = -self.D_sp * G[:, None] * Bm * nu[:, q]
-                    for qq, kk in enumerate(TOT_COLS):
-                        dL[:, kk] = np.sum(wL * dc[:-1, :, qq], axis=1)
-                        dR[:, kk] = np.sum(wR * dc[1:, :, qq], axis=1)
-                    d = dfa @ nu[:, q]
-                    dR[:, P2], dL[:, P2] = d, -d
-                    solid_terms(dL, dR, flow, G)
-                    self._add_face(A, B, D, k, dL, dR)
-        # solid current (cathode faces only)
         c = self.cath
         sig = np.where(c, p.sigma * (1.0 - eps), 1.0)
         hs = 0.5 * m.dx / (sig * m.area)
@@ -580,16 +600,14 @@ class Model:
         flow = Gs * (x[:-1, P1] - x[1:, P1])
         R[:-1, P1] += flow
         R[1:, P1] -= flow
-        if jacobian:
+        if blocks:
             dhs = np.where(c, hs / np.where(c, 1.0 - eps, 1.0), 0.0)      # d hs / d eps
             dL = np.zeros((n - 1, N)); dR = np.zeros((n - 1, N))
             dL[:, P1], dR[:, P1] = Gs, -Gs
             for s_ in self.vol_solids:
                 dL[:, s_] = -flow * Gs * dhs[:-1] * (-self.V[s_])
                 dR[:, s_] = -flow * Gs * dhs[1:] * (-self.V[s_])
-            self._add_face(A, B, D, P1, dL, dR)
-            return R, A, B, D
-        return R
+            self._add_face(*blocks, P1, dL, dR)
 
     def residual(self, x, old, dt, I):
         return self.local(x, old, dt, I) + self.transport(x)
@@ -642,6 +660,32 @@ class Model:
             lam = min(lam, 0.2 / big)
         return lam
 
+    def _residual_tolerance(self, x, A, B, D):
+        """Residuals below this count as zero: RES_TOL, or the round-off of each row if larger, ~1000 eps times the
+        size of its terms (|J| |x| over the band). Round-off matters for tiny steps (storage ~ 1/dt) and large flows."""
+        ax = np.abs(x)
+        mag = np.einsum("nij,nj->ni", np.abs(B), ax)
+        mag[1:] += np.einsum("nij,nj->ni", np.abs(A[1:]), ax[:-1])
+        mag[:-1] += np.einsum("nij,nj->ni", np.abs(D[:-1]), ax[1:])
+        return np.maximum(RES_TOL * self.res_scale, 1e3 * np.finfo(float).eps * mag)
+
+    @staticmethod
+    def _updated_s(s, d):
+        """The insertion unknown after a Newton update d (see newton_step for the two variables).
+        theta > 1/2: theta and 1 - theta are updated separately (each keeps its full precision), neither below
+        TH_FLOOR of its current value in one iteration, and s is recomputed from them.
+        theta <= 1/2: a step in s, at most S_STEP."""
+        th, om = theta_pair(s)
+        th_new, om_new = th + d, om - d
+        low, high = th_new < TH_FLOOR * th, om_new < TH_FLOOR * om
+        th_new = np.where(low, TH_FLOOR * th, th_new)
+        om_new = np.where(low, 1.0 - th_new, om_new)
+        om_new = np.where(high, TH_FLOOR * om, om_new)
+        th_new = np.where(high, 1.0 - om_new, th_new)
+        s_theta = np.log(np.maximum(th_new, 1e-300)) - np.log(np.maximum(om_new, 1e-300))
+        s_s = s + np.clip(d, -S_STEP, S_STEP)
+        return np.clip(np.where(s > 0.0, s_theta, s_s), -S_MAX, S_MAX)
+
     def newton_step(self, old, dt, I, start=None, history=None):
         """One backward-Euler step by Newton; `history`, if a list, receives the scaled update of each iteration."""
         p = self.p
@@ -655,13 +699,7 @@ class Model:
             R, A, B, D = self.blocks(x, old, dt, I)
             if not np.all(np.isfinite(R)):
                 raise SolverFailure("non-finite residual")
-            # round-off floor of each residual: ~1000 eps times the size of its terms (|J| |x| over the band);
-            # it matters for tiny steps (storage ~ 1/dt) and large flows
-            ax = np.abs(x)
-            mag = np.einsum("nij,nj->ni", np.abs(B), ax)
-            mag[1:] += np.einsum("nij,nj->ni", np.abs(A[1:]), ax[:-1])
-            mag[:-1] += np.einsum("nij,nj->ni", np.abs(D[:-1]), ax[1:])
-            res_tol = np.maximum(RES_TOL * self.res_scale, 1e3 * np.finfo(float).eps * mag)
+            res_tol = self._residual_tolerance(x, A, B, D)
             # the insertion unknown is stored as s = logit(theta). Where theta > 1/2 it is solved for in
             # theta: near a full host d theta / d s vanishes, and with a Nernstian OCP the rate does not
             # depend on s at all, so the s column would be singular. Where theta <= 1/2 it is solved for in
@@ -685,19 +723,7 @@ class Model:
             for k in SOLIDS + (NH,):
                 neg = new[:, k] < 0
                 new[neg, k] = 0.1 * x[neg, k]
-            # theta > 1/2: theta and 1 - theta updated separately (each keeps its full precision), neither
-            # below TH_FLOOR of its current value in one iteration; s recomputed from them.
-            # theta <= 1/2: a step in s, at most S_STEP.
-            d = lam * dth
-            th_new, om_new = th + d, om - d
-            low, high = th_new < TH_FLOOR * th, om_new < TH_FLOOR * om
-            th_new = np.where(low, TH_FLOOR * th, th_new)
-            om_new = np.where(low, 1.0 - th_new, om_new)
-            om_new = np.where(high, TH_FLOOR * om, om_new)
-            th_new = np.where(high, 1.0 - om_new, th_new)
-            s_theta = np.log(np.maximum(th_new, 1e-300)) - np.log(np.maximum(om_new, 1e-300))
-            s_s = x[:, TH] + np.clip(d, -S_STEP, S_STEP)
-            new[:, TH] = np.clip(np.where(in_theta, s_theta, s_s), -S_MAX, S_MAX)
+            new[:, TH] = self._updated_s(x[:, TH], lam * dth)
             x = new
             sc = np.abs(dx) / self.typ
             sc[:, TH] = np.where(in_theta, np.abs(dth), np.abs(dth) * th * om)   # counted by its change in theta

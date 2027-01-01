@@ -11,13 +11,12 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 
 from ..fortran_io import record
 from . import solver
-from .charge import F32, Stop, _exp, _log, _log10, _log10f, _pow, manual_spline, powi
+from .common import F32, FD, ONE_SIXTH_SP, Program, Stop, _exp, _log, _log10, _log10f, _pow, manual_spline, powi
 from .constants import f32, f32_mul, f32_pow10
 
 HEADER = (" time Voltage Current mAh/g State  C_Zn(avg) C_Mn(avg) C_SO4(avg) C_H(avg)  pH_phreeq(avg) "
@@ -27,9 +26,6 @@ HEADER = (" time Voltage Current mAh/g State  C_Zn(avg) C_Mn(avg) C_SO4(avg) C_H
           "R4_Exi(avg) R5_Exi(avg)  R1_I(avg) R2_I(avg) R3_I(Avg) R4_I(avg) R5_I(avg)  Area_KMn8O16 Area_ZMC "
           "Area_ZMC_max Area_ZHS Area_MnO2  mAh/g_sim dom_react")
 
-ONE_SIXTH_SP = f32(1.0 / 6.0)
-FD = f32(0.001)
-ZN_REF = f32(0.001)
 CONC_FLOOR = 1.0e-20
 R5_C04_REF = 0.0001                 # 0.0001d0: double in Reaction_5
 ONE_POINT_ONE = f32(1.1)
@@ -116,58 +112,24 @@ class PhConstants:
         return v
 
 
-class PhCellModel:
-    def __init__(self, template: PhTemplate, reactions_on=(5,)):
+class PhCellModel(Program):
+    header = HEADER
+
+    def __init__(self, template: PhTemplate, reactions_on=(5,), solve=solver.solve):
         if tuple(reactions_on) != (5,):
             raise NotImplementedError("only R5 is ported (the archived pH-cell runs switch on R5 only)")
         self.k = k = PhConstants()
-        self.v = v = k.derive(template)
+        self.v = k.derive(template)
         self.N, self.NJ, self.S = k.N, k.NJ, k.SEP_NODE
         self.RT = k.Rigc * k.Temp
         self._initial_condition()
-        self.time = 0.0
-        self.delT = k.delT_nominal
-        self.current = 0.0
-        self.c_density = 0.0
-        self.c_specific = 0.0
-        self.mAhg = 0.0
-        self.state = "D" if v["current"] >= 0.0 else "C"
-        self.anode_pot = 0.0
-        self.ramp_on = True
-        self.ramp_count = 0
-        self.ramp_initial = 0.0
-        self.ramp_target = v["ramp_current_target"]
-        self.last_write_time = 0                  # implicitly INTEGER in the original
-        self.delC = np.zeros((self.NJ, self.N))
-        self.rows: list[str] = [HEADER]
+        self._start(solve)
 
     # ------------------------------------------------------------------ setup
     def _initial_condition(self):
         k, v = self.k, self.v
         N, NJ, S = self.N, self.NJ, self.S
-        len_sep, xmax = v["len_sep"], v["xmax"]
-        h_sep = len_sep / float(S - 2)
-        h_cath = xmax / float(NJ - S - 1)
-        xx, delx = np.zeros(NJ), np.zeros(NJ)
-        for j in range(1, NJ + 1):
-            if j == 1:
-                x = 0.0
-            elif j < S:
-                x = h_sep * float(j - 1) - h_sep / 2.0
-            elif j == S:
-                x = len_sep
-            elif j == NJ:
-                x = xmax + len_sep
-            else:
-                x = len_sep + h_cath * float(j - S) - h_cath / 2.0
-            xx[j - 1] = x
-        for j in range(2, NJ):
-            if j < S:
-                delx[j - 1] = h_sep
-            elif j > S:
-                delx[j - 1] = h_cath
-        delx[0] = delx[S - 1] = delx[NJ - 1] = 0.0
-        self.xx, self.delx = xx, delx
+        self._mesh()
         c = np.zeros((NJ, N))
         keys = ("KMn8O16", "MnO2", "ZHS", "ZMCx", "ZMC_max", "por", "tort", "a_K", "a_MnO2", "a_ZHS", "a_ZMCx",
                 "a_ZMC_max", "znm", "mnm", "ratio", "MW")
@@ -230,10 +192,6 @@ class PhCellModel:
         if j > self.S and ph_ksp < ph:
             ph = ph_ksp
         return ph
-
-    def zn_anode_pot(self, c_zn):
-        k = self.k
-        return f32(-0.762) + (k.Rigc * k.Temp / (2.0 * k.Fconst)) * _log(c_zn / ZN_REF)
 
     def reaction_5(self, p1, p2, c3, c4, c5, c6, j):
         k, v, s, i = self.k, self.v, self.s, j - 1
@@ -548,56 +506,27 @@ class PhCellModel:
     # ------------------------------------------------------------------ output
     def write_row(self):
         NJ, S = self.NJ, self.S
-        n = NJ - S - 1
         idx = range(S, NJ - 1)                    # Fortran SEP_NODE+1 .. NJ-1
         r5_all = [[0.0] * 4 for _ in range(NJ)]
         for i in idx:
             r5_all[i] = self.reaction_5(*(float(x) for x in self.c[i]), i + 1)[:4]
 
-        def mean_div(arr):                        # SUM(x(a:b)/n): divide each, then add in order
-            acc = 0.0
-            for i in idx:
-                acc = acc + arr[i] / n
-            return acc
-
-        def sum_div(vals):                        # SUM(x(a:b))/n
-            acc = 0.0
-            for x in vals:
-                acc = acc + x
-            return acc / n
-
         s, c = self.s, self.c
-        zero = sum_div([0.0 for _ in idx])
-        r5 = [sum_div([r5_all[i][q] for i in idx]) for q in range(4)]
+        zero = self._sum_div([0.0 for _ in idx])
+        r5 = [self._sum_div([r5_all[i][q] for i in idx]) for q in range(4)]
         dom = 1                                   # maxloc over |R1..R4 currents|, all zero
         items = [self.time, float(c[NJ - 1, 0]), self.current, self.mAhg, self.state,
-                 mean_div(c[:, 2]), mean_div(c[:, 3]), mean_div(c[:, 4]), mean_div(c[:, 5]),
-                 mean_div(s["pH_phreeqc"]), mean_div(s["pH_ZHS"]), mean_div(s["pH_standard"]),
-                 mean_div(s["KMn8O16"]), mean_div(s["ZMCx"]), mean_div(s["ZMC_max"]), mean_div(s["ZHS"]),
-                 mean_div(s["MnO2"]), mean_div(s["ratio"])]
+                 self._mean_div(c[:, 2]), self._mean_div(c[:, 3]), self._mean_div(c[:, 4]), self._mean_div(c[:, 5]),
+                 self._mean_div(s["pH_phreeqc"]), self._mean_div(s["pH_ZHS"]), self._mean_div(s["pH_standard"]),
+                 self._mean_div(s["KMn8O16"]), self._mean_div(s["ZMCx"]), self._mean_div(s["ZMC_max"]), self._mean_div(s["ZHS"]),
+                 self._mean_div(s["MnO2"]), self._mean_div(s["ratio"])]
         for q in range(4):
             items += [zero, zero, zero, zero, r5[q]]
-        items += [sum_div([s[key][i] for i in idx]) for key in ("a_K", "a_ZMCx", "a_ZMC_max", "a_ZHS", "a_MnO2")]
+        items += [self._sum_div([s[key][i] for i in idx]) for key in ("a_K", "a_ZMCx", "a_ZMC_max", "a_ZHS", "a_MnO2")]
         items += [self.mAhg * self.v["AM_Grams"] / self.v["AM_Grams_sim"], dom]
         self.rows.append(record(*items))
 
     # ------------------------------------------------------------------ main loop
-    def current_ramp(self):
-        if self.ramp_on:
-            if self.ramp_count == 0:
-                self.ramp_initial = self.current
-            self.delT = self.k.ramp_delT
-            self.current = (float(self.ramp_count) * (self.ramp_target - self.ramp_initial) / float(self.k.ramp_iters)) \
-                + self.ramp_initial
-            self.ramp_count += 1
-            if self.ramp_count == self.k.ramp_iters:
-                self.current = self.ramp_target
-                self.ramp_on = False
-                self.ramp_count = 0
-                self.delT = self.k.delT_nominal
-        self.c_density = self.current / self.v["Area_CS"]
-        self.c_specific = self.current / self.v["AM_Grams"]
-
     def run(self, max_steps: int | None = None, on_step=None) -> str:
         """Run to an exit; returns the reason the original printed."""
         NJ = self.NJ
@@ -618,46 +547,24 @@ class PhCellModel:
             if c[NJ - 1, 0] >= 2.0:
                 return "EXIT BECAUSE Upper VOLTAGE CUTOFF"
             self.current_ramp()
-            if self.current > 1.0e-10:
-                self.state = "D"
-            elif self.current <= -1.0e-10:
-                self.state = "C"
-            else:
-                self.state = "R"
             if self.mAhg >= 89.0:
                 self.delT = f32(0.1)              # single-precision literal
             if self.mAhg >= 100.0:
                 self.delT = 1.0
             if it >= self.k.ramp_iters:
-                if (self.time - self.k.write_time_density) >= self.last_write_time:
-                    self.write_row()
-                    self.last_write_time = int(self.time)
+                self._write_if_due()
             elif it == 1:
-                self.write_row()
-                self.last_write_time = int(self.time)
+                self._write_now()
             A, B, D, G = self.assemble()
-            self.delC = solver.solve(A, B, D, G)
+            self.delC = self.solve(A, B, D, G)
             self.update_band_variables()
             try:
                 self.update_other_variables(it)
             except Stop as e:
                 return str(e)
-            if np.isnan(self.c).any():
-                return "NaN in cprev"
-            if np.isnan(self.delC).any():
-                return "NaN in delC"
-            if any(np.isnan(x).any() for x in self.last_coeffs):
-                return "NaN in coefficients"
-            if (self.time - self.k.write_time_density) >= self.last_write_time:
-                self.write_row()
-                self.last_write_time = int(self.time)
-            self.time = self.time + self.delT
-            if self.state == "D":
-                self.mAhg = self.mAhg + 1000.0 * self.c_specific * self.delT / 3600.0
-            elif self.state == "C":
-                self.mAhg = self.mAhg - 1000.0 * self.c_specific * self.delT / 3600.0
+            if nan := self._nan_exit():
+                return nan
+            self._write_if_due()
+            self._count_charge()
             if on_step is not None:
                 on_step(it, self)
-
-    def write(self, path):
-        Path(path).write_text("\n".join(self.rows) + "\n")

@@ -5,7 +5,34 @@ programs (converted where the formulation changed); they are not fitted to any c
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, fields, replace
+
+
+def check_values(p, *, positive=(), not_negative=(), fraction=(), at_least=()):
+    """The named parameters are finite and in range; fraction: above 0, below 1; at_least: (name, smallest)."""
+    for f in fields(p):
+        x = getattr(p, f.name)
+        if isinstance(x, float) and not math.isfinite(x):
+            raise ValueError(f"{f.name} must be finite, got {x}")
+    for names, ok, rule in ((positive, lambda x: x > 0, "positive"), (not_negative, lambda x: x >= 0, "0 or more"),
+                            (fraction, lambda x: 0 < x < 1, "between 0 and 1")):
+        for name in names:
+            if not ok(getattr(p, name)):
+                raise ValueError(f"{name} must be {rule}, got {getattr(p, name)}")
+    for name, smallest in at_least:
+        if getattr(p, name) < smallest:
+            raise ValueError(f"{name} must be at least {smallest}, got {getattr(p, name)}")
+
+
+def check_limits(p):
+    """The limits and tolerances fit together."""
+    if p.V_min >= p.V_max:
+        raise ValueError(f"V_min must be below V_max, got {p.V_min} and {p.V_max}")
+    if p.rtol == 0 and p.atol == 0:
+        raise ValueError("rtol and atol must not both be 0")
+    if p.dt_min > (p.dt_max or p.write_interval):
+        raise ValueError(f"dt_min must be at most dt_max (write_interval if that is 0), got {p.dt_min}")
 
 
 @dataclass(frozen=True)
@@ -45,7 +72,7 @@ class Params:
     z_ZMO: float = 0.5              # Zn per Mn in the dissolving phase
     zmin: float = 0.2               # insertion range of the host (Zn per Mn)
     zmax: float = 0.5               # Zn per Mn of the full host
-    theta0: float = 1.0e-3          # initial insertion fraction (0 = zmin, charged)
+    theta0: float = 1.0e-3          # initial insertion fraction, between 0 (z = zmin, charged) and 1, both excluded
     mass_AM: float = 0.0            # active mass [g] for mAh/g; 0 = MnO2-equivalent mass of the solids
     # --- electrolyte [mol/L] and transport [cm2/s] ---
     c_ZnSO4: float = 2.0            # initial ZnSO4 [mol/L]
@@ -133,6 +160,10 @@ class Params:
     dt_max: float = 0.0             # adaptive: largest step [s]; 0: write_interval
 
     def __post_init__(self):
+        self.validate()
+
+    def validate(self) -> None:
+        """Raise ValueError for values no run can use. The Fortran and C++ programs make the same checks."""
         choices = dict(ph_mode=("speciation", "zhs_equilibrium", "fixed", "spline"), species=("with_H", "no_H"),
                        transport=("ions", "quasi"), basis=("free", "totals"),
                        zhs=("kinetic", "equilibrium", "lumped", "off"), r3_ocp=("spline_nernst", "spline", "nernst"),
@@ -140,8 +171,29 @@ class Params:
         for name, allowed in choices.items():
             if getattr(self, name) not in allowed:
                 raise ValueError(f"{name} must be one of {allowed}, got {getattr(self, name)!r}")
-        if self.profile_every < 0:
-            raise ValueError(f"profile_every must be at least 0, got {self.profile_every}")
+        check_values(
+            self,
+            positive=("A_cell", "tau_probe", "L_sep", "tau_factor_sep", "L_cath", "tau_factor_cath", "sigma", "M_MnO2",
+                      "rho_MnO2", "rho_ZMO", "rho_host", "M_ZHS", "rho_ZHS", "r_MnO2", "r_ZMO", "r_host", "r_ZHS",
+                      "D_Zn", "D_Mn", "D_SO4", "D_H", "alpha1", "alpha2", "alpha3", "c_ref3", "k_an", "alpha_an",
+                      "zhs_nucleation", "M_ZnO", "rho_ZnO", "M_ZnOH2", "rho_ZnOH2", "r3_end_width", "D_OH", "D_HSO4",
+                      "D_complex", "z_transfer", "R", "T", "F", "dt", "write_interval", "newton_tol", "dt_min"),
+            not_negative=("L_probe", "vf_MnO2", "vf_ZMO", "vf_host", "vf_ZHS", "mass_AM", "c_ZnSO4", "c_MnSO4",
+                          "c_H2SO4", "k1", "k2", "a_seed_R2", "k3", "k_ZHS", "a_seed_ZHS", "k_ZnO", "k_ZnOH2",
+                          "k_transfer", "zmin", "z_ZMO", "rtol", "atol", "dt_max"),
+            fraction=("eps_cath", "theta0"),
+            at_least=(("n_sep", 1), ("n_cath", 1), ("newton_max_iter", 1), ("cycles", 1), ("profile_every", 0)))
+        for name in ("eps_probe", "eps_sep"):
+            if not 0 < getattr(self, name) <= 1:
+                raise ValueError(f"{name} must be above 0 and at most 1, got {getattr(self, name)}")
+        if self.L_probe > 0 and self.n_probe < 1:
+            raise ValueError(f"n_probe must be at least 1, got {self.n_probe}")
+        if self.zmin >= self.zmax:
+            raise ValueError(f"zmin must be below zmax, got {self.zmin} and {self.zmax}")
+        filled = self.eps_cath + self.vf_MnO2 + self.vf_ZMO + self.vf_host + self.vf_ZHS
+        if filled > 1 + 1e-12:
+            raise ValueError(f"cathode porosity + volume fractions of the solids exceed 1: {filled:.4g}")
+        check_limits(self)
 
     def with_(self, **changes) -> "Params":
         return replace(self, **changes)

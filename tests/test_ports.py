@@ -338,3 +338,56 @@ def test_input_builder_places_every_value(tmp_path):
         assert getattr(p, k) == v, k
     with pytest.raises(KeyError):
         _input(nml, tmp_path / "o.txt", {"not_a_name": 1})
+
+
+# values no run can use, as entries of the input file
+IMPOSSIBLE = [
+    ("cell", "n_cath = 0", "n_cath must be at least 1"),
+    ("cell", "n_probe = 0", "n_probe must be at least 1"),
+    ("cell", "L_cath = -0.02", "L_cath must be positive"),
+    ("cell", "eps_cath = 0.99", "volume fractions of the solids exceed 1"),
+    ("cell", "eps_sep = 1.5", "eps_sep must be above 0"),
+    ("solids", "vf_ZMO = -0.01", "vf_ZMO must be 0 or more"),
+    ("solids", "theta0 = 0", "theta0 must be between 0 and 1"),
+    ("solids", "theta0 = 1", "theta0 must be between 0 and 1"),
+    ("solids", "zmin = 0.6", "zmin must be below zmax"),
+    ("electrolyte", "c_ZnSO4 = -1", "c_ZnSO4 must be 0 or more"),
+    ("protocol", "V_min = 2.5", "V_min must be below V_max"),
+    ("protocol", "cycles = 0", "cycles must be at least 1"),
+    ("numerics", "dt = 0", "dt must be positive"),
+    ("numerics", "rtol = 0, atol = 0", "rtol and atol must not both be 0"),
+    ("numerics", "newton_max_iter = 0", "newton_max_iter must be at least 1"),
+    ("numerics", "dt_min = 10, dt_max = 5", "dt_min must be at most dt_max"),
+    ("output", "write_interval = 0", "write_interval must be positive"),
+]
+
+
+def _impossible_nml(group, entry, tmp_path):
+    groups = {"run": [f"data_dir = '{DATA}'"], "output": ["file = 'o.txt'"]}
+    groups.setdefault(group, []).append(entry)
+    nml = tmp_path / "bad.nml"
+    nml.write_text("".join(f"&{g}\n  " + ", ".join(e) + "\n/\n" for g, e in groups.items()))
+    return nml
+
+
+@pytest.mark.parametrize("group,entry,msg", IMPOSSIBLE)
+def test_python_rejects_impossible_values(group, entry, msg, tmp_path):
+    from znmno2_model.namelist import load
+    with pytest.raises(ValueError, match=msg):
+        load(_impossible_nml(group, entry, tmp_path))
+
+
+@pytest.mark.parametrize("group,entry,msg", IMPOSSIBLE)
+@pytest.mark.parametrize("lang", ["fortran", "cpp"])
+def test_programs_reject_impossible_values(lang, group, entry, msg, tmp_path):
+    """Each program stops before the run; most of these ran to meaningless results or failed later."""
+    r = subprocess.run([str(_program(lang)), str(_impossible_nml(group, entry, tmp_path))], cwd=tmp_path,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode != 0 and msg in r.stdout + r.stderr, r.stdout + r.stderr
+
+
+def test_params_built_in_python_are_checked():
+    with pytest.raises(ValueError, match="sigma must be finite"):
+        Params(sigma=float("nan"))
+    with pytest.raises(ValueError, match="cycles must be at least 1"):
+        Params().with_(cycles=-3)

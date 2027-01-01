@@ -5,6 +5,7 @@
 !>
 !> SPDX-License-Identifier: BSD-3-Clause
 program znmno2
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     use zn_faithful, only: run_faithful
     use zn_corrected, only: run_corrected
     implicit none
@@ -29,7 +30,7 @@ program znmno2
     if (command_argument_count() >= 1) call get_command_argument(1, input_file)
     open(newunit=u, file=trim(input_file), status='old', action='read', iostat=ios)
     if (ios /= 0) call fail('cannot open the input file')
-    call check_groups(u)
+    call check_syntax(u)
     read(u, nml=run, iostat=ios)
     if (ios > 0) call fail('error reading &run')
     rewind(u)
@@ -53,58 +54,96 @@ program znmno2
     close(u)
 contains
 
-    !> Every &group must be one of the program's, and appear once (otherwise a misspelled group would be skipped
-    !> silently, and only the first of two groups with the same name would be read).
-    subroutine check_groups(u)
+    subroutine check_syntax(u)
+        !! The file must hold only closed groups of `name = value` entries: known groups, each once; in a group,
+        !! each name once, with one finite value. NAMELIST input accepts or silently skips most other text.
         integer, intent(in) :: u
         character(len=12), parameter :: known(11) = [character(len=12) :: 'run', 'faithful', 'cell', 'solids', &
             'electrolyte', 'reactions', 'options', 'constants', 'protocol', 'numerics', 'output']
-        logical :: seen(11)
-        character(len=2048) :: line
-        character(len=64) :: name
-        character(len=1) :: quote
-        integer :: ios, i, j, k, g
-        seen = .false.
+        logical :: seen(size(known)), comment
+        character(len=1) :: ch, quote
+        character(len=64) :: group, name                ! the open group; the last name in it
+        character(len=:), allocatable :: word, last     ! the word being read; the word before it
+        character(len=:), allocatable :: names          ! the group's names so far, between blanks
+        integer :: ios, g, nwords                       ! nwords: since the group's start or the last '='
+        real(8) :: x
+        seen = .false.; comment = .false.; quote = ' '
+        group = ' '; name = ' '; names = ' '; word = ''; last = ''; nwords = 0
         rewind(u)
         do
-            read(u, '(A)', iostat=ios) line
-            if (ios /= 0) exit
-            quote = ' '
-            i = 1
-            do while (i <= len_trim(line))
-                if (quote /= ' ') then
-                    if (line(i:i) == quote) quote = ' '
-                else if (line(i:i) == '''' .or. line(i:i) == '"') then
-                    quote = line(i:i)
-                else if (line(i:i) == '!') then
-                    exit
-                else if (line(i:i) == '&') then
-                    j = i + 1
-                    do while (j <= len_trim(line))
-                        if (index('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_', line(j:j)) == 0) exit
-                        j = j + 1
-                    end do
-                    name = line(i+1:j-1)
-                    do k = 1, len_trim(name)
-                        if (name(k:k) >= 'A' .and. name(k:k) <= 'Z') name(k:k) = achar(iachar(name(k:k)) + 32)
-                    end do
-                    g = findloc(known, name, 1)
-                    if (g == 0) then
-                        write(*, '(A)') 'unknown namelist group &'//trim(name)
-                        stop 1
-                    end if
-                    if (seen(g)) then
-                        write(*, '(A)') 'namelist group &'//trim(name)//' appears twice'
-                        stop 1
-                    end if
+            read(u, '(A)', advance='no', iostat=ios) ch
+            if (is_iostat_end(ios)) exit
+            if (is_iostat_eor(ios)) then
+                ch = ' '
+                comment = .false.
+            end if
+            if (comment) cycle
+            if (quote /= ' ') then                      ! quoted text is one word
+                if (ch == quote) quote = ' '
+                cycle
+            end if
+            if (index(' ,=/&!''"'//achar(9)//achar(13), ch) == 0) then
+                word = word//ch
+                cycle
+            end if
+            if (len(word) > 0) then                     ! ch ends a word
+                if (word(1:1) == '&') then
+                    group = lower(word(2:))
+                    g = findloc(known, group, 1)
+                    if (g == 0) call fail('unknown namelist group &'//trim(group))
+                    if (seen(g)) call fail('namelist group &'//trim(group)//' appears twice')
                     seen(g) = .true.
-                    i = j - 1
+                    name = '&'//group; names = ' '; nwords = 0
+                else
+                    if (group == ' ') call fail('text outside a namelist group: '//word)
+                    nwords = nwords + 1
+                    last = word
+                    x = 0
+                    read(word, *, iostat=ios) x
+                    if (ios == 0 .and. .not. ieee_is_finite(x)) &
+                        call fail(''''//trim(name)//''' must be a finite number, got '//word)
                 end if
-                i = i + 1
-            end do
+                word = ''
+            end if
+            select case (ch)
+            case ('!')
+                comment = .true.
+            case ('&')
+                if (group /= ' ') call fail('namelist group &'//trim(group)//' has no closing /')
+                word = '&'
+            case ('''', '"')
+                if (group == ' ') call fail('text outside a namelist group: '//ch)
+                quote = ch
+                nwords = nwords + 1
+            case ('=', '/')
+                if (group == ' ') call fail('text outside a namelist group: '//ch)
+                ! since the last '=': its value, and before the next '=' that one's name
+                if (nwords /= merge(0, 1, names == ' ') + merge(1, 0, ch == '=')) &
+                    call fail('&'//trim(group)//': expected name = value after '//trim(name))
+                nwords = 0
+                if (ch == '/') then
+                    group = ' '
+                    cycle
+                end if
+                name = lower(last)
+                if (index(names, ' '//trim(name)//' ') > 0) &
+                    call fail(''''//trim(name)//''' appears twice in &'//trim(group))
+                names = names//trim(name)//' '
+            end select
         end do
+        if (group /= ' ' .or. len(word) > 0) call fail('namelist group &'//trim(group)//' has no closing /')
         rewind(u)
-    end subroutine check_groups
+    end subroutine check_syntax
+
+    function lower(str) result(out)
+        character(len=*), intent(in) :: str
+        character(len=len(str)) :: out
+        integer :: i
+        out = str
+        do i = 1, len(str)
+            if (str(i:i) >= 'A' .and. str(i:i) <= 'Z') out(i:i) = achar(iachar(str(i:i)) + 32)
+        end do
+    end function lower
 
     subroutine fail(msg)
         !! Stop with the message and a non-zero exit status (as the model's own errors do).

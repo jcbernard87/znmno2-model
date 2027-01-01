@@ -45,7 +45,7 @@ Two of the original research programs are reproduced, defects included, for comp
 
 ## Input
 
-One Fortran-namelist file, [`input/default.nml`](input/default.nml), read by all three implementations, holds every parameter: geometry, solids, electrolyte, reactions, options, protocol, numerics and output. Every length, porosity and area is an input. [docs/parameters.md](docs/parameters.md) lists each one with its default and meaning.
+One Fortran-namelist file, [`input/default.nml`](input/default.nml), read by all three implementations, holds every parameter: geometry, solids, electrolyte, reactions, options, protocol, numerics and output. Every length, porosity and area is an input. [docs/parameters.md](docs/parameters.md) lists each one with its default and meaning. All three stop with a message if the file holds an unknown or repeated name, a wrong kind of value, or anything else that is not a closed group of `name = value` entries.
 
 [`input/examples/`](input/examples) has complete inputs for a GITT discharge (`gitt.nml`), a CC-CV cycle (`cccv.nml`), an acid electrolyte with the probe region (`acid_probe.nml`), and a faithful run of each original line (`faithful_charge.nml`, `faithful_phcell.nml`; Fortran and C++ programs).
 

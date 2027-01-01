@@ -7,6 +7,7 @@ and ``end_on_cutoff`` true (the cutoff ends the protocol).
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Optional
 
@@ -27,6 +28,16 @@ class Step:
     Imin: Optional[float] = None    # cv: end when |I| <= Imin [mA/g]
 
 
+def _number(text: str, n: int) -> float:
+    try:
+        value = float(text.lower().replace("d", "e"))
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value) or "_" in text:
+        raise ValueError(f"step {n}: bad number {text!r}")
+    return value
+
+
 def parse(text: str, p: Params) -> list[Step]:
     text = (text or "").strip()
     if not text:
@@ -45,7 +56,9 @@ def parse(text: str, p: Params) -> list[Step]:
             k = k.lower()
             if k not in _KEYS[kind]:
                 raise ValueError(f"step {n}: {kind} does not take {k!r}")
-            kv[k] = float(v.lower().replace("d", "e"))
+            if k in kv:
+                raise ValueError(f"step {n}: {k!r} appears twice")
+            kv[k] = _number(v, n)
         t = kv.get("t")
         if t is not None and t <= 0:
             raise ValueError(f"step {n}: t must be positive")

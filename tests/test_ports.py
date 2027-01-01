@@ -269,18 +269,53 @@ BAD = [
     ("&cell\n  n_sep = 6\n/\n&cell\n  n_cath = 8\n/\n", "namelist group &cell appears twice"),
     ("&protocol\n  steps = 'cx I=1'\n/\n", "unknown step type 'cx'"),
     ("&numerics\n  dt_mode = 'variable'\n/\n", "dt_mode must be one of"),
+    ("&protocol\n  steps = 'cc I=1 I=2'\n/\n", "appears twice"),
+    ("&protocol\n  steps = 'cv V=nan t=60'\n/\n", "bad number"),
+    ("&protocol\n  steps = 'cc I=1x'\n/\n", "bad number"),
+]
+TYPING_MISTAKES = [
+    ("&cell\n  n_cath = 40.9\n/\n", "integer"),                                         # was cut to 40
+    ("&cell\n  L_cath = 0.01\n", "&cell has no closing /"),                              # kept the default
+    ("&cell\n  L_cath = 0.01 0.02\n/\n", "&cell: expected name = value"),                # kept 0.01
+    ("&cell\n  L_cath = , n_cath = 30\n/\n", "&cell: expected name = value"),
+    ("&cell\n  L_cath = 0.01, L_CATH = 0.02\n/\n", "'l_cath' appears twice in &cell"),   # kept the last
+    ("&cell\n  sigma = nan\n/\n", "'sigma' must be a finite number"),
+    ("&cell\n  sigma = 1e999\n/\n", "'sigma' must be a finite number"),
+    ("&options\n  ph_mode = fixed\n/\n", "fixed"),                                      # no quotes
+    ("&options\n  R1_on = 'false'\n/\n", ""),                                           # switched R1 on in Python
+    ("cell\n  n_cath = 30\n/\n", "text outside a namelist group"),                      # no &
 ]
 
 
-@pytest.mark.parametrize("text,msg", BAD)
+@pytest.mark.parametrize("text,msg", BAD + TYPING_MISTAKES)
 @pytest.mark.parametrize("lang", ["fortran", "cpp"])
 def test_programs_reject_bad_input(lang, text, msg, tmp_path):
     """Each program stops with a non-zero exit and a message naming the problem (#10)."""
     nml = tmp_path / "bad.nml"
     nml.write_text(f"&run data_dir = '{DATA}' /\n" + text + "&output file = 'o.txt' /\n")
     r = subprocess.run([str(_program(lang)), str(nml)], cwd=tmp_path, capture_output=True, text=True)
-    msgs = msg if isinstance(msg, tuple) else (msg,)
+    # a wrong type is found by the Fortran library, whose message names the group but not the type
+    want = "&cell" if msg == "integer" and lang == "fortran" else msg
+    msgs = want if isinstance(want, tuple) else (want,)
     assert r.returncode != 0 and all(m in r.stdout + r.stderr for m in msgs), r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("text,msg", TYPING_MISTAKES)
+def test_python_rejects_typing_mistakes(text, msg, tmp_path):
+    from znmno2_model.namelist import load
+    nml = tmp_path / "bad.nml"
+    nml.write_text(text + "&output file = 'o.txt' /\n")
+    with pytest.raises(ValueError) as err:
+        load(nml)
+    assert msg in str(err.value)
+
+
+@pytest.mark.parametrize("steps,msg", [("cc I=1 I=2", "appears twice"), ("cv V=nan t=60", "bad number"),
+                                       ("cc I=1x", "bad number")])
+def test_python_rejects_bad_protocols(steps, msg):
+    from znmno2_model.protocol import parse
+    with pytest.raises(ValueError, match=msg):
+        parse(steps, Params())
 
 
 def test_python_rejects_a_repeated_group(tmp_path):

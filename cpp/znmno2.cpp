@@ -2465,6 +2465,45 @@ struct Model {
         return lam;
     }
 
+    // round-off floor of each residual: ~1000 eps times the size of its terms (|J| |x| over the band)
+    Mat residual_tolerance(const Mat& x, const Blk& A, const Blk& B, const Blk& D) const {
+        const double eps_m = std::numeric_limits<double>::epsilon();
+        Mat rtol(N, nc);
+        for (int j = 1; j <= nc; ++j)
+            for (int ii = 1; ii <= N; ++ii) {
+                double mag = 0;
+                for (int k = 1; k <= N; ++k) mag = mag + std::abs(B(ii, k, j)) * std::abs(x(k, j));
+                if (j > 1)
+                    for (int k = 1; k <= N; ++k) mag = mag + std::abs(A(ii, k, j)) * std::abs(x(k, j - 1));
+                if (j < nc)
+                    for (int k = 1; k <= N; ++k) mag = mag + std::abs(D(ii, k, j)) * std::abs(x(k, j + 1));
+                rtol(ii, j) = std::max(RES_TOL * res_scale[ii], 1e3 * eps_m * mag);
+            }
+        return rtol;
+    }
+
+    // scale the columns by the typical size of each unknown and every row to unit maximum; returns the right-hand side
+    static std::vector<double> scale_system(const Mat& R, Blk& A, Blk& B, Blk& D) {
+        const int nc = R.cols;
+        std::vector<double> G(static_cast<std::size_t>(N) * nc);
+        for (int j = 1; j <= nc; ++j) {
+            for (int k = 1; k <= N; ++k)
+                for (int ii = 1; ii <= N; ++ii) {
+                    A(ii, k, j) = A(ii, k, j) * TYP[k]; B(ii, k, j) = B(ii, k, j) * TYP[k]; D(ii, k, j) = D(ii, k, j) * TYP[k];
+                }
+            for (int ii = 1; ii <= N; ++ii) {
+                double ma = 0, mb = 0, md = 0;
+                for (int k = 1; k <= N; ++k) {
+                    ma = std::max(ma, std::abs(A(ii, k, j))); mb = std::max(mb, std::abs(B(ii, k, j))); md = std::max(md, std::abs(D(ii, k, j)));
+                }
+                const double rs = std::max(std::max(std::max(ma, mb), md), 1e-300);
+                for (int k = 1; k <= N; ++k) { A(ii, k, j) = A(ii, k, j) / rs; B(ii, k, j) = B(ii, k, j) / rs; D(ii, k, j) = D(ii, k, j) / rs; }
+                G[static_cast<std::size_t>(j - 1) * N + (ii - 1)] = -R(ii, j) / rs;
+            }
+        }
+        return G;
+    }
+
     Mat newton_step(const Mat& old, double dt, double I) {
         if (!have_H0) {
             for (int j = 1; j <= nc; ++j) H0[j] = old(H, j);
@@ -2473,24 +2512,13 @@ struct Model {
         Mat x = old, xout;
         cache_valid = false; spec_valid = false;
         free_of(old, true);
-        const double eps_m = std::numeric_limits<double>::epsilon();
         for (int it = 1; it <= p.newton_max_iter; ++it) {
             Mat R;
             Blk A, B, D;
             blocks(x, old, dt, I, R, A, B, D);
             for (double v : R.d)
                 if (!std::isfinite(v)) throw Failure{};
-            Mat rtol(N, nc);
-            for (int j = 1; j <= nc; ++j)
-                for (int ii = 1; ii <= N; ++ii) {
-                    double mag = 0;
-                    for (int k = 1; k <= N; ++k) mag = mag + std::abs(B(ii, k, j)) * std::abs(x(k, j));
-                    if (j > 1)
-                        for (int k = 1; k <= N; ++k) mag = mag + std::abs(A(ii, k, j)) * std::abs(x(k, j - 1));
-                    if (j < nc)
-                        for (int k = 1; k <= N; ++k) mag = mag + std::abs(D(ii, k, j)) * std::abs(x(k, j + 1));
-                    rtol(ii, j) = std::max(RES_TOL * res_scale[ii], 1e3 * eps_m * mag);
-                }
+            const Mat rtol = residual_tolerance(x, A, B, D);
             std::vector<double> thv(nc + 1), omv(nc + 1), dth(nc + 1);
             std::vector<char> in_theta(nc + 1);
             for (int j = 1; j <= nc; ++j) {
@@ -2500,22 +2528,7 @@ struct Model {
             for (int j = 1; j <= nc; ++j)
                 if (in_theta[j])
                     for (int ii = 1; ii <= N; ++ii) B(ii, TH, j) = B(ii, TH, j) / (thv[j] * omv[j]);
-            std::vector<double> G(static_cast<std::size_t>(N) * nc);
-            for (int j = 1; j <= nc; ++j) {
-                for (int k = 1; k <= N; ++k)
-                    for (int ii = 1; ii <= N; ++ii) {
-                        A(ii, k, j) = A(ii, k, j) * TYP[k]; B(ii, k, j) = B(ii, k, j) * TYP[k]; D(ii, k, j) = D(ii, k, j) * TYP[k];
-                    }
-                for (int ii = 1; ii <= N; ++ii) {
-                    double ma = 0, mb = 0, md = 0;
-                    for (int k = 1; k <= N; ++k) {
-                        ma = std::max(ma, std::abs(A(ii, k, j))); mb = std::max(mb, std::abs(B(ii, k, j))); md = std::max(md, std::abs(D(ii, k, j)));
-                    }
-                    const double rs = std::max(std::max(std::max(ma, mb), md), 1e-300);
-                    for (int k = 1; k <= N; ++k) { A(ii, k, j) = A(ii, k, j) / rs; B(ii, k, j) = B(ii, k, j) / rs; D(ii, k, j) = D(ii, k, j) / rs; }
-                    G[static_cast<std::size_t>(j - 1) * N + (ii - 1)] = -R(ii, j) / rs;
-                }
-            }
+            const std::vector<double> G = scale_system(R, A, B, D);
             std::vector<double> sol;
             if (!band_partial(N, nc, A.d, B.d, D.d, G, sol)) throw Failure{};
             Mat dx(N, nc);
@@ -2945,152 +2958,174 @@ struct Driver {
         }
     }
 
-    std::string run(int& n_done, double& mAhg) {
+    std::string run() {
         const Params& p = m.p;
         const auto steps = parse_protocol(p.steps, p);
         m.output_setup();
         m.write_header();
-        Mat state;
         try {
-            state = m.initial_state();
+            now.state = m.initial_state();
         } catch (const Failure&) {
             die("the initial state could not be solved");
         }
-        m.x0_state = state;
-        double t = 0.0, I = 0.0, I_restart = 0.0;
-        mAhg = 0.0; n_done = 0;
-        if (!p.restart_read.empty()) read_restart(p.restart_read, state, m.x0_state, t, mAhg, I_restart);
+        m.x0_state = now.state;
+        double I_restart = 0.0;
+        if (!p.restart_read.empty()) read_restart(p.restart_read, now.state, m.x0_state, now.t, now.mAhg, I_restart);
         // write the restart file on every normal exit from the run (not while an error unwinds it)
         struct RestartOnExit {
             std::function<void()> f;
             ~RestartOnExit() { if (std::uncaught_exceptions() == 0) f(); }
         } restart_on_exit{[&]() {
-            m.output_finish(t, state);
-            if (!p.restart_write.empty()) write_restart(p.restart_write, t, mAhg, I, state, m.x0_state);
+            m.output_finish(now.t, now.state);
+            if (!p.restart_write.empty())
+                write_restart(p.restart_write, now.t, now.mAhg, now.I, now.state, m.x0_state);
         }};
-        auto first_current = [&](const Step& st) { return st.kind == "cc" ? st.I * 1.0e-3 * m.mass : 0.0; };
-        // adaptive steps (see driver.py): backward Euler's local error, h/(h + hprev) times the weighted RMS of the new
-        // state less the linear predictor through the two states before it; weights atol*scale + rtol*|x|, the scale 1
-        // for the potentials and theta and otherwise the variable's largest magnitude, at least 1e-3 of the initial
-        // sulfate (Stepper.error_scale)
-        const bool adaptive = p.dt_mode == "adaptive";
-        const double h_max = p.dt_max > 0.0 ? p.dt_max : p.write_interval;
-        auto local_error = [&](const Mat& xn, const Mat& x0, const Mat& xp, double hs, double hprev) {
-            double floor = -std::numeric_limits<double>::max();
-            for (int j = 1; j <= m.nc; ++j) floor = std::max(floor, m.x0_state(SO, j));
-            floor = 1.0e-3 * floor;
-            std::vector<double> sc(N + 1);
-            for (int v = 1; v <= N; ++v) {
-                double mx = -std::numeric_limits<double>::max();
-                for (int j = 1; j <= m.nc; ++j) mx = std::max(mx, std::abs(xn(v, j)));
-                sc[v] = std::max(mx, floor);
-            }
-            sc[P1] = 1.0; sc[P2] = 1.0; sc[TH] = 1.0;
-            double s = 0.0;
-            for (int j = 1; j <= m.nc; ++j)
-                for (int v = 1; v <= N; ++v) {
-                    const double pred = x0(v, j) + (hs / hprev) * (x0(v, j) - xp(v, j));
-                    const double e = (xn(v, j) - pred) / (p.atol * sc[v] + p.rtol * std::abs(xn(v, j)));
-                    s = s + e * e;
-                }
-            return hs / (hs + hprev) * std::sqrt(s / static_cast<double>(N * m.nc));
-        };
-        I = first_current(steps[0]);
-        m.write_row(t, state, mAhg, I, 1);
-        if (!p.restart_read.empty() && steps[0].kind == "cv") I = I_restart;  // as after the run it came from
-        double last_write = t;
+        now.I = first_current(steps[0]);
+        write_row(1);
+        if (!p.restart_read.empty() && steps[0].kind == "cv") now.I = I_restart;  // as after the run it came from
         std::string reason;
         const int nsteps = static_cast<int>(steps.size());
-        for (int k = 1; k <= nsteps; ++k) {
-            const Step& st = steps[k - 1];
-            double t_step = 0.0;
-            if (st.kind != "cv") I = first_current(st);
-            double h_next = p.dt, hprev = 0.0;
-            bool have_prev = false;
-            Mat xprev;
-            while (true) {
-                double hh = p.dt;
-                if (st.t >= 0) hh = std::min(p.dt, st.t - t_step);
-                bool clipped = false;
-                const double I_start = I;
-                if (adaptive) {
-                    hh = std::min(std::min(h_next, h_max), last_write + p.write_interval - t);
-                    if (st.t >= 0) hh = std::min(hh, st.t - t_step);
-                    clipped = hh < h_next;
-                }
-                Mat nw;
-                double h_done = 0;
-                bool stopped = false, ok;
-                std::string why;
-                if (st.kind == "cv") {
-                    ok = cv_advance(state, hh, st.V, I, nw, h_done);
-                    stopped = st.Imin >= 0 && std::abs(I) <= st.Imin * 1.0e-3 * m.mass;
-                    why = "current_limit";
-                } else {
-                    nw = state;
-                    ok = advance(nw, hh, I, st.kind == "cc", st, h_done, stopped);
-                    if (ok) why = (stopped && m.voltage(nw, I) <= st.Vmin) ? "cutoff_low" : "cutoff_high";
-                }
-                if (!ok) {
-                    // keep the sub-steps completed before the failure: the limit is judged where it was reached
-                    why = m.limit_reason(h_done > 0.0 ? nw : state, I);
-                    if ((why == "insertion_full" || why == "insertion_empty") && st.kind == "cc") {
-                        // the run ends at a full (or empty) host: redo the time step and stop it where the host
-                        // reaches the limit, a well-determined state (closer to the end the rate no longer depends
-                        // on 1 - theta, and the voltage is not determined by Newton's tolerance)
-                        Mat redo = state;
-                        double h_event = 0.0;
-                        bool hit = false;
-                        if (advance(redo, hh, I, true, st, h_event, hit, true) && hit) { nw = redo; h_done = h_event; }
-                    }
-                    if (h_done > 0.0) {
-                        mAhg = mAhg + 1000.0 * (I / m.mass) * h_done / 3600.0;
-                        state = nw; t = t + h_done; ++n_done;
-                    }
-                    if (why.empty() || p.end_on_cutoff) {
-                        if (why.empty()) why = "solver_fail";
-                        m.write_row(t, state, mAhg, I, k);
-                        return why;
-                    }
-                    m.write_row(t, state, mAhg, I, k);
-                    last_write = t; reason = why;
-                    break;
-                }
-                if (adaptive && !stopped) {
-                    double fac = 2.0;
-                    if (have_prev) {
-                        const double err = local_error(nw, state, xprev, h_done, hprev);
-                        if (err != 0.0) fac = std::min(2.0, std::max(0.2, 0.9 / std::sqrt(err)));
-                        if (err > 1.0 && h_done > p.dt_min) {
-                            h_next = std::max(p.dt_min, h_done * fac);   // redo the step, shorter
-                            I = I_start;
-                            continue;
-                        }
-                    }
-                    xprev = state;
-                    hprev = h_done;
-                    have_prev = true;
-                    if (!(clipped && fac >= 1.0)) h_next = std::max(p.dt_min, h_done * fac);
-                }
-                mAhg = mAhg + 1000.0 * (I / m.mass) * h_done / 3600.0;
-                state = nw; t = t + h_done; t_step = t_step + h_done; ++n_done;
-                for (double v : state.d)
-                    if (!std::isfinite(v)) { m.write_row(t, state, mAhg, I, k); return "nan"; }
-                if (stopped || (st.t >= 0 && t_step >= st.t * (1.0 - 1.0e-12))) {
-                    m.write_row(t, state, mAhg, I, k);
-                    last_write = t;
-                    reason = stopped ? why : "duration";
-                    if (stopped && why.compare(0, 6, "cutoff") == 0 && p.end_on_cutoff) return why;
-                    break;
-                }
-                if (t - last_write >= p.write_interval * (adaptive ? 1.0 - 1.0e-12 : 1.0)) {
-                    m.write_row(t, state, mAhg, I, k);
-                    last_write = t;
-                }
-                if (t >= 99.0 * 3600.0) { m.write_row(t, state, mAhg, I, k); return "max_time"; }
-            }
-        }
+        for (int k = 1; k <= nsteps; ++k)
+            if (!run_step(steps[k - 1], k, reason)) return reason;
         return nsteps != 1 ? "end_of_protocol" : reason;
+    }
+
+    // the run so far: state, time [s], capacity [mAh/g], current, number of time steps and time of the last output row
+    struct Progress {
+        Mat state;
+        double t = 0.0, mAhg = 0.0, I = 0.0;
+        int n_done = 0;
+        double last_write = 0.0;
+    } now;
+
+private:
+    double first_current(const Step& st) const { return st.kind == "cc" ? st.I * 1.0e-3 * m.mass : 0.0; }
+
+    void write_row(int k) {
+        m.write_row(now.t, now.state, now.mAhg, now.I, k);
+        now.last_write = now.t;
+    }
+
+    // the state nw reached by a time step of length h
+    void accept(const Mat& nw, double h) {
+        now.mAhg = now.mAhg + 1000.0 * (now.I / m.mass) * h / 3600.0;
+        now.state = nw; now.t = now.t + h; ++now.n_done;
+    }
+
+    // protocol step k; reason is why it ended, and false is returned if the run ends with it
+    bool run_step(const Step& st, int k, std::string& reason) {
+        const Params& p = m.p;
+        const bool adaptive = p.dt_mode == "adaptive";
+        const double h_max = p.dt_max > 0.0 ? p.dt_max : p.write_interval;
+        double& I = now.I;
+        double t_step = 0.0;
+        if (st.kind != "cv") I = first_current(st);
+        double h_next = p.dt, hprev = 0.0;           // adaptive: the next step, the step before this one
+        bool have_prev = false;
+        Mat xprev;                                   // and the state before it
+        while (true) {
+            double hh = p.dt;
+            if (st.t >= 0) hh = std::min(p.dt, st.t - t_step);
+            bool clipped = false;
+            const double I_start = I;
+            if (adaptive) {
+                hh = std::min(std::min(h_next, h_max), now.last_write + p.write_interval - now.t);
+                if (st.t >= 0) hh = std::min(hh, st.t - t_step);
+                clipped = hh < h_next;
+            }
+            Mat nw;
+            double h_done = 0;
+            bool stopped = false, ok;
+            std::string why;
+            if (st.kind == "cv") {
+                ok = cv_advance(now.state, hh, st.V, I, nw, h_done);
+                stopped = st.Imin >= 0 && std::abs(I) <= st.Imin * 1.0e-3 * m.mass;
+                why = "current_limit";
+            } else {
+                nw = now.state;
+                ok = advance(nw, hh, I, st.kind == "cc", st, h_done, stopped);
+                if (ok) why = (stopped && m.voltage(nw, I) <= st.Vmin) ? "cutoff_low" : "cutoff_high";
+            }
+            if (!ok) {
+                // a physical limit ends this step, as a cutoff does, and the protocol goes on
+                reason = stop_at_limit(st, hh, nw, h_done);
+                const bool ends = reason.empty() || p.end_on_cutoff;
+                if (reason.empty()) reason = "solver_fail";
+                write_row(k);
+                return !ends;
+            }
+            if (adaptive && !stopped) {
+                double fac = 2.0;
+                if (have_prev) {
+                    const double err = local_error(nw, now.state, xprev, h_done, hprev);
+                    if (err != 0.0) fac = std::min(2.0, std::max(0.2, 0.9 / std::sqrt(err)));
+                    if (err > 1.0 && h_done > p.dt_min) {
+                        h_next = std::max(p.dt_min, h_done * fac);   // redo the step, shorter
+                        I = I_start;
+                        continue;
+                    }
+                }
+                xprev = now.state;
+                hprev = h_done;
+                have_prev = true;
+                if (!(clipped && fac >= 1.0)) h_next = std::max(p.dt_min, h_done * fac);
+            }
+            accept(nw, h_done);
+            t_step = t_step + h_done;
+            for (double v : now.state.d)
+                if (!std::isfinite(v)) { write_row(k); reason = "nan"; return false; }
+            if (stopped || (st.t >= 0 && t_step >= st.t * (1.0 - 1.0e-12))) {
+                write_row(k);
+                reason = stopped ? why : "duration";
+                return !(stopped && why.compare(0, 6, "cutoff") == 0 && p.end_on_cutoff);
+            }
+            if (now.t - now.last_write >= p.write_interval * (adaptive ? 1.0 - 1.0e-12 : 1.0)) write_row(k);
+            if (now.t >= 99.0 * 3600.0) { write_row(k); reason = "max_time"; return false; }
+        }
+    }
+
+    // a time step of length hh that failed after h_done, at nw: keep that progress. Returns the physical limit
+    // reached, or "" if there is none
+    std::string stop_at_limit(const Step& st, double hh, Mat& nw, double h_done) {
+        // the limit is judged where it was reached
+        const std::string why = m.limit_reason(h_done > 0.0 ? nw : now.state, now.I);
+        if ((why == "insertion_full" || why == "insertion_empty") && st.kind == "cc") {
+            // the run ends at a full (or empty) host: redo the time step and stop it where the host
+            // reaches the limit, a well-determined state (closer to the end the rate no longer depends
+            // on 1 - theta, and the voltage is not determined by Newton's tolerance)
+            Mat redo = now.state;
+            double h_event = 0.0;
+            bool hit = false;
+            if (advance(redo, hh, now.I, true, st, h_event, hit, true) && hit) { nw = redo; h_done = h_event; }
+        }
+        if (h_done > 0.0) accept(nw, h_done);
+        return why;
+    }
+
+    // adaptive steps (see driver.py): backward Euler's local error, h/(h + hprev) times the weighted RMS of the new
+    // state less the linear predictor through the two states before it; weights atol*scale + rtol*|x|, the scale 1
+    // for the potentials and theta and otherwise the variable's largest magnitude, at least 1e-3 of the initial
+    // sulfate (Stepper.error_scale)
+    double local_error(const Mat& xn, const Mat& x0, const Mat& xp, double hs, double hprev) const {
+        const Params& p = m.p;
+        double floor = -std::numeric_limits<double>::max();
+        for (int j = 1; j <= m.nc; ++j) floor = std::max(floor, m.x0_state(SO, j));
+        floor = 1.0e-3 * floor;
+        std::vector<double> sc(N + 1);
+        for (int v = 1; v <= N; ++v) {
+            double mx = -std::numeric_limits<double>::max();
+            for (int j = 1; j <= m.nc; ++j) mx = std::max(mx, std::abs(xn(v, j)));
+            sc[v] = std::max(mx, floor);
+        }
+        sc[P1] = 1.0; sc[P2] = 1.0; sc[TH] = 1.0;
+        double s = 0.0;
+        for (int j = 1; j <= m.nc; ++j)
+            for (int v = 1; v <= N; ++v) {
+                const double pred = x0(v, j) + (hs / hprev) * (x0(v, j) - xp(v, j));
+                const double e = (xn(v, j) - pred) / (p.atol * sc[v] + p.rtol * std::abs(xn(v, j)));
+                s = s + e * e;
+            }
+        return hs / (hs + hprev) * std::sqrt(s / static_cast<double>(N * m.nc));
     }
 };
 
@@ -3170,7 +3205,9 @@ std::string run_corrected(const Namelist& nl, const std::string& data_dir, std::
         std::fprintf(stderr, "warning: T = %.2f K changes RT/F only; the equilibrium constants stay at 25 C\n", m.p.T);
     m.setup(data_dir);
     Driver drv(m);
-    const std::string reason = drv.run(n_done, mAhg);
+    const std::string reason = drv.run();
+    n_done = drv.now.n_done;
+    mAhg = drv.now.mAhg;
     std::ofstream out(out_file);
     for (const auto& r : m.out_rows) out << r << "\n";
     if (m.prof_on) {

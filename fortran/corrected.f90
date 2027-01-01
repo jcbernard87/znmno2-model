@@ -1010,9 +1010,9 @@ contains
         real(dp), intent(out) :: xout(N,nc)
         logical, intent(out) :: fail
         real(dp) :: x(N,nc), R(N,nc), A(N,N,nc), B(N,N,nc), D(N,N,nc), G(N,nc), dx(N,nc), fr(4,nc)
-        real(dp) :: mag(N,nc), rtol(N,nc), thv(nc), omv(nc), rs, lam, dth(nc), dstep, thn, omn, s_theta, s_s, upd, sc
+        real(dp) :: rtol(N,nc), thv(nc), omv(nc), lam, dth(nc), dstep, thn, omn, s_theta, s_s, upd, sc
         logical :: in_theta(nc), conv, nan_upd
-        integer :: it, j, ii, k, status, q
+        integer :: it, j, k, status, q
         if (.not. have_H0) then
             H0 = old(H,:); have_H0 = .true.
         end if
@@ -1026,43 +1026,14 @@ contains
             if (.not. all(ieee_is_finite(R))) then
                 fail = .true.; return
             end if
-            ! round-off floor of each residual: ~1000 eps times the size of its terms (|J| |x| over the band)
-            do j = 1, nc
-                do ii = 1, N
-                    mag(ii,j) = 0
-                    do k = 1, N
-                        mag(ii,j) = mag(ii,j) + abs(B(ii,k,j))*abs(x(k,j))
-                    end do
-                    if (j > 1) then
-                        do k = 1, N
-                            mag(ii,j) = mag(ii,j) + abs(A(ii,k,j))*abs(x(k,j-1))
-                        end do
-                    end if
-                    if (j < nc) then
-                        do k = 1, N
-                            mag(ii,j) = mag(ii,j) + abs(D(ii,k,j))*abs(x(k,j+1))
-                        end do
-                    end if
-                    rtol(ii,j) = max(RES_TOL*res_scale(ii), 1e3_dp*epsilon(1.0_dp)*mag(ii,j))
-                end do
-            end do
+            call residual_tolerance(x, A, B, D, rtol)
             ! the insertion unknown: solved for in theta where theta > 1/2, in s elsewhere
             call theta_pair(x(TH,:), thv, omv)
             in_theta = x(TH,:) > 0.0_dp
             do j = 1, nc
                 if (in_theta(j)) B(:,TH,j) = B(:,TH,j)/(thv(j)*omv(j))
             end do
-            ! scale the columns by the typical size of each unknown and every row to unit maximum
-            do j = 1, nc
-                do k = 1, N
-                    A(:,k,j) = A(:,k,j)*TYP(k); B(:,k,j) = B(:,k,j)*TYP(k); D(:,k,j) = D(:,k,j)*TYP(k)
-                end do
-                do ii = 1, N
-                    rs = max(max(maxval(abs(A(ii,:,j))), maxval(abs(B(ii,:,j))), maxval(abs(D(ii,:,j)))), 1e-300_dp)
-                    A(ii,:,j) = A(ii,:,j)/rs; B(ii,:,j) = B(ii,:,j)/rs; D(ii,:,j) = D(ii,:,j)/rs
-                    G(ii,j) = -R(ii,j)/rs
-                end do
-            end do
+            call scale_system(R, A, B, D, G)
             call band_solve(N, nc, A, B, D, G, dx, status)
             if (status /= BAND_OK) then
                 fail = .true.; return
@@ -1124,6 +1095,52 @@ contains
         end do
         fail = .true.
     end subroutine newton_step
+
+    subroutine residual_tolerance(x, A, B, D, rtol)
+        !! Round-off floor of each residual: ~1000 eps times the size of its terms (|J| |x| over the band).
+        real(dp), intent(in) :: x(N,nc), A(N,N,nc), B(N,N,nc), D(N,N,nc)
+        real(dp), intent(out) :: rtol(N,nc)
+        real(dp) :: mag(N,nc)
+        integer :: j, ii, k
+        do j = 1, nc
+            do ii = 1, N
+                mag(ii,j) = 0
+                do k = 1, N
+                    mag(ii,j) = mag(ii,j) + abs(B(ii,k,j))*abs(x(k,j))
+                end do
+                if (j > 1) then
+                    do k = 1, N
+                        mag(ii,j) = mag(ii,j) + abs(A(ii,k,j))*abs(x(k,j-1))
+                    end do
+                end if
+                if (j < nc) then
+                    do k = 1, N
+                        mag(ii,j) = mag(ii,j) + abs(D(ii,k,j))*abs(x(k,j+1))
+                    end do
+                end if
+                rtol(ii,j) = max(RES_TOL*res_scale(ii), 1e3_dp*epsilon(1.0_dp)*mag(ii,j))
+            end do
+        end do
+    end subroutine residual_tolerance
+
+    subroutine scale_system(R, A, B, D, G)
+        !! Scale the columns by the typical size of each unknown and every row to unit maximum; G = -R, scaled.
+        real(dp), intent(in) :: R(N,nc)
+        real(dp), intent(inout) :: A(N,N,nc), B(N,N,nc), D(N,N,nc)
+        real(dp), intent(out) :: G(N,nc)
+        real(dp) :: rs
+        integer :: j, ii, k
+        do j = 1, nc
+            do k = 1, N
+                A(:,k,j) = A(:,k,j)*TYP(k); B(:,k,j) = B(:,k,j)*TYP(k); D(:,k,j) = D(:,k,j)*TYP(k)
+            end do
+            do ii = 1, N
+                rs = max(max(maxval(abs(A(ii,:,j))), maxval(abs(B(ii,:,j))), maxval(abs(D(ii,:,j)))), 1e-300_dp)
+                A(ii,:,j) = A(ii,:,j)/rs; B(ii,:,j) = B(ii,:,j)/rs; D(ii,:,j) = D(ii,:,j)/rs
+                G(ii,j) = -R(ii,j)/rs
+            end do
+        end do
+    end subroutine scale_system
 
     ! ================================================================== initial state and outputs
     subroutine initial_state(x, fail)
@@ -1793,19 +1810,11 @@ contains
         integer, intent(out) :: nsteps_done
         real(dp), intent(out) :: mAhg_out
         type(step_t), allocatable :: steps(:)
-        real(dp), allocatable :: state(:,:), new(:,:)
-        real(dp) :: t, mAhg, I, t_step, hh, h_done
+        real(dp), allocatable :: state(:,:)
+        real(dp) :: t, mAhg, I, last_write, I_restart
         integer :: nsteps, k, n_done
-        logical :: stopped, fail, use_margin, hit, fail2
-        real(dp) :: h_event
-        real(dp), allocatable :: prog(:,:), redo(:,:)
-        character(len=32) :: why
+        logical :: fail, finished
         character(len=512) :: file
-        real(dp) :: last_write, I_restart
-        ! adaptive steps (see driver.py): the next step, the step before this one and the state before it
-        logical :: adaptive, have_prev, clipped
-        real(dp) :: h_next, h_max, hprev, I_start, err, fac
-        real(dp), allocatable :: xprev(:,:)
 
         call read_params(nml_unit, p, file)
         out_file = file
@@ -1813,10 +1822,7 @@ contains
             'warning: T = ', p%T, ' K changes RT/F only; the equilibrium constants stay at 25 C'
         call setup(data_dir)
         call parse_protocol(trim(p%steps), steps, nsteps)
-        allocate(state(N,nc), new(N,nc), prog(N,nc), redo(N,nc), xprev(N,nc))
-        adaptive = trim(p%dt_mode) == 'adaptive'
-        h_max = p%write_interval
-        if (p%dt_max > 0.0_dp) h_max = p%dt_max
+        allocate(state(N,nc))
         open(newunit=ou, file=trim(out_file), status='replace', action='write')
         call output_setup()
         call write_header()
@@ -1832,68 +1838,74 @@ contains
         last_write = t
         reason = ''
         do k = 1, nsteps
+            call run_step(steps(k), finished)
+            if (.not. finished) then
+                call done()
+                return
+            end if
+        end do
+        if (nsteps /= 1) reason = 'end_of_protocol'
+        call done()
+    contains
+        real(dp) function first_current(st)
+            type(step_t), intent(in) :: st
+            first_current = 0.0_dp
+            if (st%kind == 'cc') first_current = st%I*1.0e-3_dp*mass
+        end function first_current
+        subroutine run_step(st, finished)
+            !! Protocol step k. reason is why it ended; finished = .false. if the run ends with it.
+            type(step_t), intent(in) :: st
+            logical, intent(out) :: finished
+            real(dp) :: new(N,nc), t_step, hh, h_done, write_after
+            logical :: stopped, fail
+            character(len=32) :: why
+            ! adaptive steps (see driver.py): the next step, the step before this one and the state before it
+            logical :: adaptive, have_prev, clipped
+            real(dp) :: h_next, h_max, hprev, I_start, err, fac, xprev(N,nc)
+
+            adaptive = trim(p%dt_mode) == 'adaptive'
+            h_max = p%write_interval
+            if (p%dt_max > 0.0_dp) h_max = p%dt_max
+            write_after = p%write_interval
+            if (adaptive) write_after = p%write_interval*(1.0_dp - 1.0e-12_dp)
+            finished = .false.
             t_step = 0.0_dp
-            if (steps(k)%kind /= 'cv') I = first_current(steps(k))
+            if (st%kind /= 'cv') I = first_current(st)
             h_next = p%dt
             have_prev = .false.
             hprev = 0.0_dp
             do
                 if (adaptive) then
                     hh = min(h_next, h_max, last_write + p%write_interval - t)
-                    if (steps(k)%t >= 0) hh = min(hh, steps(k)%t - t_step)
+                    if (st%t >= 0) hh = min(hh, st%t - t_step)
                     clipped = hh < h_next
                     I_start = I
                 else
                     hh = p%dt
-                    if (steps(k)%t >= 0) hh = min(p%dt, steps(k)%t - t_step)
+                    if (st%t >= 0) hh = min(p%dt, st%t - t_step)
                 end if
-                if (steps(k)%kind == 'cv') then
-                    call cv_advance(state, hh, steps(k)%V, I, new, h_done, fail)
-                    stopped = steps(k)%Imin >= 0 .and. abs(I) <= steps(k)%Imin*1.0e-3_dp*mass
+                if (st%kind == 'cv') then
+                    call cv_advance(state, hh, st%V, I, new, h_done, fail)
+                    stopped = st%Imin >= 0 .and. abs(I) <= st%Imin*1.0e-3_dp*mass
                     why = 'current_limit'
                 else
-                    use_margin = steps(k)%kind == 'cc'
                     new = state
-                    call advance(new, hh, I, use_margin, steps(k), h_done, stopped, fail)
+                    call advance(new, hh, I, st%kind == 'cc', st, h_done, stopped, fail)
                     if (.not. fail) then
-                        if (stopped .and. voltage(new, I) <= steps(k)%Vmin) then
-                            why = 'cutoff_low'
-                        else
-                            why = 'cutoff_high'
+                        why = 'cutoff_high'
+                        if (stopped) then
+                            if (voltage(new, I) <= st%Vmin) why = 'cutoff_low'
                         end if
                     end if
                 end if
                 if (fail) then
-                    ! keep the sub-steps completed before the failure: the limit is judged where it was reached
-                    if (h_done > 0.0_dp) then
-                        prog = new
-                    else
-                        prog = state
-                    end if
-                    why = limit_reason(prog, I)
-                    if ((why == 'insertion_full' .or. why == 'insertion_empty') .and. steps(k)%kind == 'cc') then
-                        ! the run ends at a full (or empty) host: redo the time step and stop it where the host
-                        ! reaches the limit, a well-determined state (closer to the end the rate no longer depends
-                        ! on 1 - theta, and the voltage is not determined by Newton's tolerance)
-                        redo = state
-                        call advance(redo, hh, I, .true., steps(k), h_event, hit, fail2, host_event=.true.)
-                        if (.not. fail2 .and. hit) then
-                            new = redo; h_done = h_event
-                        end if
-                    end if
-                    if (h_done > 0.0_dp) then
-                        mAhg = mAhg + 1000.0_dp*(I/mass)*h_done/3600.0_dp
-                        state = new; t = t + h_done; n_done = n_done + 1
-                    end if
-                    if (len_trim(why) == 0 .or. p%end_on_cutoff) then
-                        if (len_trim(why) == 0) why = 'solver_fail'
-                        call finish(why)
-                        return
-                    end if
-                    ! a physical limit ends this step, as a cutoff does; the protocol goes on
-                    call write_row(t, state, mAhg, I, k)
-                    last_write = t; reason = why
-                    exit
+                    ! a physical limit ends this step, as a cutoff does, and the protocol goes on
+                    call stop_at_limit(st, hh, new, h_done, why)
+                    finished = len_trim(why) > 0 .and. .not. p%end_on_cutoff
+                    if (len_trim(why) == 0) why = 'solver_fail'
+                    call write_progress()
+                    reason = why
+                    return
                 end if
                 if (adaptive .and. .not. stopped) then
                     fac = 2.0_dp
@@ -1911,50 +1923,69 @@ contains
                     have_prev = .true.
                     if (.not. (clipped .and. fac >= 1.0_dp)) h_next = max(p%dt_min, h_done*fac)
                 end if
-                mAhg = mAhg + 1000.0_dp*(I/mass)*h_done/3600.0_dp
-                state = new; t = t + h_done; t_step = t_step + h_done; n_done = n_done + 1
+                call accept(new, h_done)
+                t_step = t_step + h_done
                 if (.not. all(ieee_is_finite(state))) then
-                    call finish('nan'); return
+                    call write_progress()
+                    reason = 'nan'
+                    return
                 end if
-                if (stopped .or. (steps(k)%t >= 0 .and. t_step >= steps(k)%t*(1.0_dp - 1.0e-12_dp))) then
-                    call write_row(t, state, mAhg, I, k)
-                    last_write = t
-                    if (stopped) then
-                        reason = why
-                    else
-                        reason = 'duration'
-                    end if
-                    if (stopped .and. why(1:6) == 'cutoff' .and. p%end_on_cutoff) then
-                        call done(why); return
-                    end if
-                    exit
+                if (stopped .or. (st%t >= 0 .and. t_step >= st%t*(1.0_dp - 1.0e-12_dp))) then
+                    call write_progress()
+                    reason = 'duration'
+                    if (stopped) reason = why
+                    finished = .not. (stopped .and. why(1:6) == 'cutoff' .and. p%end_on_cutoff)
+                    return
                 end if
-                if ((.not. adaptive .and. t - last_write >= p%write_interval) .or. &
-                    (adaptive .and. t - last_write >= p%write_interval*(1.0_dp - 1.0e-12_dp))) then
-                    call write_row(t, state, mAhg, I, k)
-                    last_write = t
-                end if
+                if (t - last_write >= write_after) call write_progress()
                 if (t >= 99.0_dp*3600.0_dp) then
-                    call finish('max_time'); return
+                    call write_progress()
+                    reason = 'max_time'
+                    return
                 end if
             end do
-        end do
-        if (nsteps /= 1) reason = 'end_of_protocol'
-        call done(reason)
-    contains
-        real(dp) function first_current(st)
+        end subroutine run_step
+
+        subroutine stop_at_limit(st, hh, new, h_done, why)
+            !! A time step of length hh that failed after h_done, at new: keep that progress. why is the physical limit
+            !! reached, judged where it was reached; empty if there is none.
             type(step_t), intent(in) :: st
-            first_current = 0.0_dp
-            if (st%kind == 'cc') first_current = st%I*1.0e-3_dp*mass
-        end function first_current
-        subroutine finish(r)
-            character(len=*), intent(in) :: r
+            real(dp), intent(in) :: hh
+            real(dp), intent(inout) :: new(N,nc), h_done
+            character(len=*), intent(out) :: why
+            real(dp) :: redo(N,nc), h_event
+            logical :: hit, fail
+            if (h_done > 0.0_dp) then
+                why = limit_reason(new, I)
+            else
+                why = limit_reason(state, I)
+            end if
+            if ((why == 'insertion_full' .or. why == 'insertion_empty') .and. st%kind == 'cc') then
+                ! the run ends at a full (or empty) host: redo the time step and stop it where the host
+                ! reaches the limit, a well-determined state (closer to the end the rate no longer depends
+                ! on 1 - theta, and the voltage is not determined by Newton's tolerance)
+                redo = state
+                call advance(redo, hh, I, .true., st, h_event, hit, fail, host_event=.true.)
+                if (.not. fail .and. hit) then
+                    new = redo; h_done = h_event
+                end if
+            end if
+            if (h_done > 0.0_dp) call accept(new, h_done)
+        end subroutine stop_at_limit
+
+        subroutine accept(new, h)
+            !! The state new, reached by a time step of length h.
+            real(dp), intent(in) :: new(N,nc), h
+            mAhg = mAhg + 1000.0_dp*(I/mass)*h/3600.0_dp
+            state = new; t = t + h; n_done = n_done + 1
+        end subroutine accept
+
+        subroutine write_progress()
             call write_row(t, state, mAhg, I, k)
-            call done(r)
-        end subroutine finish
-        subroutine done(r)
-            character(len=*), intent(in) :: r
-            reason = r
+            last_write = t
+        end subroutine write_progress
+
+        subroutine done()
             nsteps_done = n_done
             mAhg_out = mAhg
             close(ou)

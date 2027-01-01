@@ -53,6 +53,8 @@ A physical limit is judged at the last converged sub-step, and the time and capa
 
 ## Output
 
+Every output file (`file`, `profile_file`, `restart_write`) has its path relative to the folder the program is run in, in all three implementations.
+
 `file` (default `znmno2_out.txt`) is a table with one header line and a row every `write_interval` seconds and at the end of every step:
 
 | Column | Meaning |

@@ -11,6 +11,7 @@ jobs:
     uses: jcbernard87/bandsolver/.github/workflows/model-ci.yml@a55b8a510c16be722436d94db474d747908c5050
     with:
       package: znmno2_model
+      bandsolver: 0.2.0
       fortran-program: fortran/znmno2_f
       cpp-program: cpp/znmno2_cpp
       fortran-variable: ZNMNO2_FORTRAN

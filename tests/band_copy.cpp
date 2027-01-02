@@ -57,12 +57,12 @@ void compare(const System& s) {
     check("partial pivoting", band::Pivot::partial, bandsolver::Pivot::partial, false);
     check("legacy pivoting", band::Pivot::legacy, bandsolver::Pivot::legacy, false);
     check("legacy pivoting, exact", band::Pivot::legacy, bandsolver::Pivot::legacy, true);
-    // the corrected model's solver is a copy of the library's Fortran kernel
+    // the corrected model's solver is a copy of the library's Fortran kernel (default options: partial pivoting)
     int node;
     double pivot;
     const bool ok = corr::band_partial(s.n, s.nj, s.A, s.B, s.D, s.G, copy);
     const int status = bandsolver_f_solve(s.n, s.nj, s.A.data(), s.B.data(), s.D.data(), s.G.data(), none.data(),
-                                          none.data(), BANDSOLVER_PIVOT_PARTIAL, library.data(), &node, &pivot);
+                                          none.data(), nullptr, library.data(), &node, &pivot);
     require_same(s, "Fortran kernel", ok, copy, status == 0, library);
 }
 

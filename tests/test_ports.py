@@ -344,9 +344,9 @@ def test_python_rejects_typing_mistakes(text, msg, tmp_path):
 @pytest.mark.parametrize("steps,msg", [("cc I=1 I=2", "appears twice"), ("cv V=nan t=60", "bad number"),
                                        ("cc I=1x", "bad number")])
 def test_python_rejects_bad_protocols(steps, msg):
-    from znmno2_model.protocol import parse
+    from znmno2_model.simulate import run
     with pytest.raises(ValueError, match=msg):
-        parse(steps, Params())
+        run(Params(steps=steps))
 
 
 def test_python_rejects_a_repeated_group(tmp_path):

@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import math
-
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
-from .driver import EVENT_DV, run_protocol
-from .model import CATH, MN, MO, N, P1, P2, PROBE, SO, TH, ZH, ZM, ZN, Model, sigmoid
+from bandsolver.cell import driver, output, protocol
+
+from .model import CATH, MN, MO, P1, P2, PROBE, SO, TH, ZH, ZM, ZN, Model, sigmoid
 from .params import Params
 
 LIMIT = 1.0e-3        # a physical limit is reached within this fraction (see Stepper.limit_reason)
@@ -28,8 +28,8 @@ class Result:
     steps: int = 0
     final_state: Any = None
     states: list = field(default_factory=list)      # (t_h, state) at every row, with run(..., keep_states=True)
-    columns: str = ""                               # the time-series columns to write ('' = all; output.py)
-    profiles: list = field(default_factory=list)    # [(t [s], x [um], {variable: values})] (output.py)
+    columns: str = ""                               # the time-series columns to write ('' = all)
+    profiles: list = field(default_factory=list)    # [(t [s], x [um], {variable: values})] (bandsolver.cell.output)
     profile_vars: tuple = ()
 
     @property
@@ -40,8 +40,7 @@ class Result:
         return self.array[:, COLUMNS.index(name)]
 
     def write(self, path) -> None:
-        from .output import choose
-        chosen = choose(COLUMNS[1:], self.columns, "output column")
+        chosen = output.choose(COLUMNS[1:], self.columns, "output column")
         keep = [0] + [COLUMNS.index(c) for c in chosen]          # the time always
         with open(path, "w") as fh:
             fh.write(" ".join(f"{COLUMNS[i]:>15}" for i in keep) + "\n")
@@ -49,9 +48,24 @@ class Result:
                 fh.write(" ".join(f"{int(r[i]):>15d}" if i == 4 else f"{r[i]:15.7E}" for i in keep) + "\n")
 
 
-class Stepper:
+def write_profiles(path, var_names, profiles) -> None:
+    """A header row, then one row per cell per profile time: t_h [h], x_um [um] and the variables, each ES15.7."""
+    with open(path, "w") as fh:
+        fh.write(" ".join(f"{c:>15}" for c in ("t_h", "x_um", *var_names)) + "\n")
+        for t, x, vals in profiles:
+            for j in range(len(x)):
+                fh.write(" ".join(f"{v:15.7E}" for v in (t / 3600.0, x[j], *(vals[n][j] for n in var_names))) + "\n")
+
+
+class Stepper(driver.Stepper):
+    """The corrected model for bandsolver.cell.driver. Currents are in A, and in mA/g in the protocol."""
+    first_search_step = 1.0e-3                                  # 1 mA/g, with i_scale = 1 A/g
+    located_limits = ("insertion_full", "insertion_empty")      # see event_margin
+
     def __init__(self, p: Params, keep_states: bool = False):
         self.p = p
+        self.mass = self.i_scale = p.mass
+        self.limit_ends_run = self.cutoff_ends_run = p.end_on_cutoff
         self.keep_states, self.states = keep_states, []
         self.model = Model(p)
         m = self.model.mesh
@@ -59,8 +73,14 @@ class Stepper:
         self.c = m.region == CATH
         probe = np.flatnonzero(m.region == PROBE)
         self.i_probe = int(probe[len(probe) // 2]) if len(probe) else 0
-        from .output import ProfileRecorder
-        self.recorder = ProfileRecorder(p, PROFILE_VARS, self.profile)
+        self.recorder = output.ProfileRecorder(p, PROFILE_VARS, self.profile, write_profiles)
+
+    def steps(self):
+        p = self.p
+        return protocol.parse(p.steps, key="I", V_min=p.V_min, V_max=p.V_max) * p.cycles
+
+    def current(self, rate):
+        return rate * 1.0e-3 * self.mass
 
     def profile(self, x, free):
         prof = self.model.profiles(x, free)
@@ -109,13 +129,20 @@ class Stepper:
     def event_margin(self, x, I):
         """Distance to a full host on discharge (theta = 1 - LIMIT) or an empty one on charge (theta = LIMIT),
         scaled so that the driver's EVENT_DV is THETA_TOL in theta; negative once crossed, inf if none applies.
-        When a run ends at a host limit, its last step is redone and stopped there (driver.run_protocol): closer
+        When a run ends at a host limit, its last step is redone and stopped there: closer
         to the end the rate no longer depends on 1 - theta (or theta) and the voltage is not determined."""
         if not self.p.R3_on or I == 0:
             return math.inf
         th = sigmoid(x[self.c, TH])
         d = (1.0 - LIMIT) - th.max() if I > 0 else th.min() - LIMIT
-        return d * EVENT_DV / THETA_TOL
+        return d * driver.EVENT_DV / THETA_TOL
+
+    def restart_arrays(self, x):
+        return [("x", x), ("x0", self.x0)]
+
+    def restart_state(self, arrays):
+        self.x0 = arrays["x0"].copy()                # the limits stay measured against the first run's start
+        return arrays["x"].copy()
 
     @staticmethod
     def finite(x):
@@ -148,19 +175,9 @@ class Stepper:
 def run(p: Params, *, max_steps=None, keep_states=False) -> Result:
     """Run the protocol. keep_states=True also keeps the full state at every output row (Result.states);
     Model(p).profiles(state) turns one into profiles across the cell."""
-    from . import restart
     st = Stepper(p, keep_states)
-    start = None
-    if p.restart_read:
-        shape = (st.model.mesh.n, N)
-        rs = restart.read(p.restart_read, "corrected", {"x": shape, "x0": shape})
-        st.x0 = rs["arrays"]["x0"].copy()                # the limits stay measured against the first run's start
-        start = (rs["arrays"]["x"].copy(), rs["t"], rs["mAhg"], rs["I"])
-    r = run_protocol(st, max_steps=max_steps, result=Result(), start=start)
+    r = driver.run(st, program="znmno2-model", model="corrected", result=Result(), max_steps=max_steps)
     r.columns = p.columns
-    st.recorder.finish(r, p.profile_file, st.model.free)
-    if p.restart_write:
-        t, mAhg, I = r.end
-        restart.write(p.restart_write, "corrected", t, mAhg, I, [("x", r.final_state), ("x0", st.x0)])
+    st.recorder.finish(r, p.profile_file, lambda r: st.model.free(r.final_state))
     r.states = st.states
     return r

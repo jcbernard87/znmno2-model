@@ -38,7 +38,7 @@ The references (the original sources, their parameter files and outputs) are not
 
 **Rest and equilibrium:** after a partial discharge and a long rest, the electrolyte is uniform to 10⁻⁶ and the net reaction rate in every cell vanishes. This test found an earlier rate law that let current circulate at rest.
 
-**Protocols:** constant-current/constant-voltage charge (voltage held to 10⁻⁶ V, current decaying to `Imin`); a constant-voltage step never accepts a state off the set voltage, and a hold that cannot be held for a whole time step proceeds in sub-steps (`tests/test_driver.py`, with stand-in steppers, and a 1.9 V hold after a discharge in all three implementations); a discharge with acid is not stopped by the upper cutoff; a physical limit ends the step, not the protocol; a discharge followed by a charge recovers the capacity.
+**Protocols:** constant-current/constant-voltage charge (voltage held to 10⁻⁶ V, current decaying to `Imin`); a constant-voltage step never accepts a state off the set voltage, and a hold that cannot be held for a whole time step proceeds in sub-steps (tested in bandsolver with stand-in steppers, and by a 1.9 V hold after a discharge in all three implementations); a discharge with acid is not stopped by the upper cutoff; a physical limit ends the step, not the protocol; a discharge followed by a charge recovers the capacity.
 
 ## Fortran and C++ programs (`tests/test_ports.py`)
 

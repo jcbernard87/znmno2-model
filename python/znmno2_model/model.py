@@ -29,8 +29,8 @@ from dataclasses import dataclass
 import numpy as np
 
 import bandsolver
+from bandsolver.cell.driver import SolverFailure
 
-from .driver import SolverFailure
 from .eqchem import LN10, Equilibria, read_logk_file
 from .params import Params
 

@@ -33,7 +33,7 @@ CONFIGS = {
 def _run(p, steps=5, dt=10.0, mAg=100.0):
     """Steps of dt through the driver's advance (sub-steps halved on Newton failure, as in a real run);
     q is the charge that passed the anode."""
-    from znmno2_model.driver import advance
+    from bandsolver.cell.driver import advance
 
     class Counting:                                  # integrates the anode current over the sub-steps
         def __init__(self, m):

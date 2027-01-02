@@ -1,11 +1,11 @@
 """Cycling: constant-voltage steps, conservation over several cycles, and relaxation to equilibrium at rest."""
 import numpy as np
 import pytest
+from bandsolver.cell.driver import run_protocol
 
 from znmno2_model.model import CATH, MN, SO, ZN, Model
 from znmno2_model.params import Params
 from znmno2_model.simulate import Stepper, run
-from znmno2_model.driver import run_protocol
 from znmno2_model.simulate import Result
 
 FAST = dict(n_probe=4, n_sep=6, n_cath=8)

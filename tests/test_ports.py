@@ -447,8 +447,8 @@ def test_programs_warn_about_a_temperature_far_from_25_C(lang, tmp_path):
 
 STOPS = {  # case: (input file, message)
     "mode": ("&run mode = 'faithful' /\n", "mode must be corrected, faithful_charge or faithful_phcell"),
-    "r3_ocp_spline": ("&run data_dir = 'nowhere' /\n", "r3_ocp_spline.txt"),
-    "ph_spline": ("&run data_dir = 'only_r3' /\n&options ph_mode = 'spline' /\n", "ph_spline_phreeqc.txt"),
+    "r3_ocp_spline": ("&run data_dir = 'no_r3' /\n", "r3_ocp_spline.txt"),
+    "ph_spline": ("&run data_dir = 'no_ph' /\n&options ph_mode = 'spline' /\n", "ph_spline_phreeqc.txt"),
     "logk_file": (f"&run data_dir = '{DATA}' /\n&options logk_file = 'nowhere' /\n", "logk_file not found"),
     "equilibria_db": (f"&run data_dir = '{DATA}' /\n&options equilibria_db = 'nowhere' /\n", "equilibria_db not found"),
 }
@@ -459,8 +459,9 @@ STOPS = {  # case: (input file, message)
 def test_programs_fail_on_a_wrong_mode_or_a_missing_file(lang, case, tmp_path):
     """The Fortran program stopped with the message but exit status 0, so a script took the run as good."""
     text, msg = STOPS[case]
-    (tmp_path / "only_r3").mkdir()
-    shutil.copy(DATA / "r3_ocp_spline.txt", tmp_path / "only_r3")
+    for folder, file in (("no_r3", "ph_spline_phreeqc.txt"), ("no_ph", "r3_ocp_spline.txt")):
+        (tmp_path / folder).mkdir()
+        shutil.copy(DATA / file, tmp_path / folder)
     (tmp_path / "in.nml").write_text(text)
     r = subprocess.run([str(_program(lang)), "in.nml"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert msg in r.stderr, r.stdout + r.stderr

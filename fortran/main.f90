@@ -8,6 +8,7 @@ program znmno2
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     use zn_faithful, only: run_faithful
     use zn_corrected, only: run_corrected
+    use zn_params, only: stop_with_error
     implicit none
     character(len=32) :: mode = 'corrected'
     character(len=512) :: data_dir = 'python/znmno2_model/data'
@@ -49,7 +50,7 @@ program znmno2
         write(*, '(A,I0,A,F0.1,A)') 'exit '''//trim(reason)//''' after ', nsteps, ' steps, ', mAhg, &
             ' mAh/g; wrote '//trim(out_file)
     case default
-        stop 'mode must be corrected, faithful_charge or faithful_phcell'
+        call stop_with_error('mode must be corrected, faithful_charge or faithful_phcell')
     end select
     close(u)
 contains

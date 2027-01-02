@@ -12,7 +12,7 @@ module zn_corrected
         ieee_quiet_nan
     use, intrinsic :: iso_c_binding, only: c_double
     use, intrinsic :: iso_fortran_env, only: error_unit
-    use zn_params, only: dp, params_t, read_params, M_ZMO, M_host, active_mass
+    use zn_params, only: dp, params_t, read_params, M_ZMO, M_host, active_mass, stop_with_error
     use zn_equilibria, only: eq_t, eq_init, eq_solve, eq_species, eq_sensitivity, LN10
     use bandsolver_kernel, only: band_solve, BAND_OK
     implicit none
@@ -196,7 +196,7 @@ contains
         real :: t4(51), c4(50,4)
         integer :: u, i, n1, ios
         open(newunit=u, file=trim(dir)//'/r3_ocp_spline.txt', status='old', action='read', iostat=ios)
-        if (ios /= 0) stop 'r3_ocp_spline.txt not found: set data_dir in &run'
+        if (ios /= 0) call stop_with_error('r3_ocp_spline.txt not found: set data_dir in &run')
         call skip_comments(u)
         read(u, *) n1
         read(u, *) t4
@@ -213,7 +213,7 @@ contains
         integer :: u, i, n1, n2, n3, n4, ios
         allocate(c4(149,149))
         open(newunit=u, file=trim(dir)//'/ph_spline_phreeqc.txt', status='old', action='read', iostat=ios)
-        if (ios /= 0) stop 'ph_spline_phreeqc.txt not found: set data_dir in &run'
+        if (ios /= 0) call stop_with_error('ph_spline_phreeqc.txt not found: set data_dir in &run')
         call skip_comments(u)
         read(u, *) n1, n2, n3, n4
         read(u, *) z4, m4

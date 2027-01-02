@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **bandsolver 0.2.0** (CMake fetch, CI, README): the library's results are bit-identical to 0.1.3, so the output is unchanged.
 - **Fix (Fortran program):** a wrong `mode`, a missing spline table, `logk_file` or `equilibria_db`, and the out-of-range stops of the faithful ports ended the program with exit status 0. They now print `error: ...` to stderr and exit with a non-zero status, as in the C++ program.
 - **The faithful Python models take their solver as an argument (`solve`):** the environment variable `ZNMNO2_ORACLE` no longer changes what the package runs; only the tests read it. The two faithful ports share their common parts (`faithful/common.py`). Output is unchanged.
 - **Embedded solver checked against bandsolver:** a test compares the C++ program's own copy of the BAND solver with the library (v0.1.3) on 1,600 random systems, singular ones included. They agree exactly.
